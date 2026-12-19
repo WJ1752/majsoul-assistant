@@ -1,0 +1,488 @@
+{
+  "count": 1536,
+  "firsts": 445,
+  "first_rate": 0.2897135416666667,
+  "first_rate_ci95": [
+    0.267574611518746,
+    0.31290167953088793
+  ],
+  "avg_place": 2.3658854166666665,
+  "hands": 16031,
+  "turns": 242918,
+  "wins": 3381,
+  "win_rate": 0.2109038737446198,
+  "win_rate_ci95": [
+    0.2046584848395338,
+    0.21728777987384976
+  ],
+  "dealins": 1889,
+  "dealin_rate": 0.11783419624477574,
+  "dealin_rate_ci95": [
+    0.11293461306733618,
+    0.12291688995705576
+  ],
+  "by_seat": {
+    "0": {
+      "count": 384,
+      "firsts": 100,
+      "first_rate": 0.2604166666666667,
+      "first_rate_ci95": [
+        0.21904864468621763,
+        0.30653069755458595
+      ],
+      "avg_place": 2.4036458333333335,
+      "hands": 3955,
+      "turns": 59856,
+      "wins": 823,
+      "win_rate": 0.20809102402022756,
+      "win_rate_ci95": [
+        0.19572582877089445,
+        0.2210227265784698
+      ],
+      "dealins": 500,
+      "dealin_rate": 0.1264222503160556,
+      "dealin_rate_ci95": [
+        0.11642635111515648,
+        0.13714315129167395
+      ]
+    },
+    "1": {
+      "count": 384,
+      "firsts": 121,
+      "first_rate": 0.3151041666666667,
+      "first_rate_ci95": [
+        0.270665374578795,
+        0.36320563954182516
+      ],
+      "avg_place": 2.3385416666666665,
+      "hands": 3970,
+      "turns": 60463,
+      "wins": 844,
+      "win_rate": 0.21259445843828714,
+      "win_rate_ci95": [
+        0.20014835037135664,
+        0.22559622860909848
+      ],
+      "dealins": 451,
+      "dealin_rate": 0.11360201511335012,
+      "dealin_rate_ci95": [
+        0.10410226574003208,
+        0.12384881590415565
+      ]
+    },
+    "2": {
+      "count": 384,
+      "firsts": 119,
+      "first_rate": 0.3098958333333333,
+      "first_rate_ci95": [
+        0.2657160684687865,
+        0.3578414530918511
+      ],
+      "avg_place": 2.3072916666666665,
+      "hands": 4049,
+      "turns": 61398,
+      "wins": 882,
+      "win_rate": 0.21783156334897505,
+      "win_rate_ci95": [
+        0.20538815322310797,
+        0.2308098764267133
+      ],
+      "dealins": 447,
+      "dealin_rate": 0.11039762904420845,
+      "dealin_rate_ci95": [
+        0.10111165045096732,
+        0.12042217166946427
+      ]
+    },
+    "3": {
+      "count": 384,
+      "firsts": 105,
+      "first_rate": 0.2734375,
+      "first_rate_ci95": [
+        0.23126532728429794,
+        0.320097746356462
+      ],
+      "avg_place": 2.4140625,
+      "hands": 4057,
+      "turns": 61201,
+      "wins": 832,
+      "win_rate": 0.20507764357899927,
+      "win_rate_ci95": [
+        0.19293521554150314,
+        0.21777805059645894
+      ],
+      "dealins": 491,
+      "dealin_rate": 0.12102538821789499,
+      "dealin_rate_ci95": [
+        0.1113459712614379,
+        0.1314218069977487
+      ]
+    }
+  },
+  "points_lost_per_hand": 615.4014097685734,
+  "target": {
+    "observations": 242918,
+    "events": 1588886,
+    "hands": 16031,
+    "reach_echoes": 3301,
+    "forced": 12804
+  },
+  "opponents": {
+    "observations": 733760,
+    "events": 4766898,
+    "hands": 48093,
+    "inferences": 695722,
+    "duplicate_discards": 57124,
+    "forced": 38042,
+    "call_variants": 2283,
+    "kan_select": 4
+  },
+  "schedule": {
+    "players": 4,
+    "candidate": "miai:A",
+    "rivals": [
+      "mortal"
+    ],
+    "start": 2000000,
+    "count": 1536,
+    "explore": false,
+    "riichienv": "0.4.12",
+    "files": {
+      "build-next/external/mikiri/riichi-4p-2612.safetensors": "00c647edef44bccef45b5df36ee5f2181fc6070bd26253968461dcb3892bae04",
+      "build-next/external/mikiri/native/Mikiri-2612-win-x64/libmikiri_c.dll": "05fbaa7621ad20c2f4413835cef278db6d99e83e970a221d30c8d3fa6fce783e",
+      "build-next/external/mikiri/native/Mikiri-2612-win-x64/mikiri.json": "7ddfeddcaea83c9843156706a66daade9a5738d6dc29e87ae626b3480c0a3871",
+      "build-next/external/mortal3/mortal.onnx": "ce6c44cb25f9381cb31065a035556df2ea5e86107b44151a8eff8c266e40971e",
+      "selfplay.py": "079299b1b20e96acbdb9e6f05ebec8964a4340e739e9d059ab40a18e13e27cb1",
+      "event_policy.py": "4dfc9058b552268416e05d740a4116d82d93f68a3915c19009c4361114e6bc5e",
+      "batch_miai.py": "3816a183f412b49fa564836af4b1d675913571e947336e3e980616df0c41351a",
+      "miai_opponent.py": "ade2a4faf4a4a61103ee68d3b2bc242b791dbe47fc678c0a1735998477c36eca",
+      "mortal_opponent.py": "6d56b3b6617bbdfb9bf20d21f514384eacea3f99b7405a8c2561232eb676e3de"
+    },
+    "features": [
+      "shanten",
+      "outs",
+      "second",
+      "points",
+      "safe",
+      "loss",
+      "furiten",
+      "dora",
+      "ready_loss",
+      "lead_loss",
+      "chase_points",
+      "late_outs",
+      "dealer_points",
+      "tenpai_loss",
+      "late_safe",
+      "danger_max"
+    ],
+    "batch_size": 24,
+    "device": "cuda",
+    "graph": true,
+    "torch": "2.14.1+cu130"
+  },
+  "games_sha256": "482010dc405ac79a92499d382cc9a99e877eb894f8260d4439ca082f7bc43c30",
+  "placements": {
+    "2": 408,
+    "4": 324,
+    "1": 445,
+    "3": 359
+  },
+  "cross_check": {
+    "count": 256,
+    "firsts": 70,
+    "first_rate": 0.2734375,
+    "first_rate_ci95": [
+      0.22248853918114145,
+      0.33108539576183155
+    ],
+    "avg_place": 2.4375,
+    "hands": 2702,
+    "turns": 40967,
+    "wins": 568,
+    "win_rate": 0.21021465581051074,
+    "win_rate_ci95": [
+      0.19526791438976904,
+      0.22598420853301265
+    ],
+    "dealins": 315,
+    "dealin_rate": 0.11658031088082901,
+    "dealin_rate_ci95": [
+      0.1050205438065472,
+      0.12922875293419595
+    ],
+    "by_seat": {
+      "0": {
+        "count": 64,
+        "firsts": 12,
+        "first_rate": 0.1875,
+        "first_rate_ci95": [
+          0.11064643172948806,
+          0.29974360564101526
+        ],
+        "avg_place": 2.640625,
+        "hands": 677,
+        "turns": 10396,
+        "wins": 122,
+        "win_rate": 0.18020679468242246,
+        "win_rate_ci95": [
+          0.1530837443893588,
+          0.2109385336458063
+        ],
+        "dealins": 84,
+        "dealin_rate": 0.1240768094534712,
+        "dealin_rate_ci95": [
+          0.10134417114768905,
+          0.1510515321315235
+        ]
+      },
+      "1": {
+        "count": 64,
+        "firsts": 19,
+        "first_rate": 0.296875,
+        "first_rate_ci95": [
+          0.19905151325539794,
+          0.41770201103542925
+        ],
+        "avg_place": 2.328125,
+        "hands": 674,
+        "turns": 10137,
+        "wins": 142,
+        "win_rate": 0.21068249258160238,
+        "win_rate_ci95": [
+          0.1815793642753129,
+          0.24306485757780236
+        ],
+        "dealins": 72,
+        "dealin_rate": 0.10682492581602374,
+        "dealin_rate_ci95": [
+          0.08569309798136983,
+          0.132413152229274
+        ]
+      },
+      "2": {
+        "count": 64,
+        "firsts": 18,
+        "first_rate": 0.28125,
+        "first_rate_ci95": [
+          0.18593372333727834,
+          0.40133930282207403
+        ],
+        "avg_place": 2.421875,
+        "hands": 696,
+        "turns": 10646,
+        "wins": 144,
+        "win_rate": 0.20689655172413793,
+        "win_rate_ci95": [
+          0.17845067088720776,
+          0.23856014655204116
+        ],
+        "dealins": 80,
+        "dealin_rate": 0.11494252873563218,
+        "dealin_rate_ci95": [
+          0.09333121072285881,
+          0.14078103963850744
+        ]
+      },
+      "3": {
+        "count": 64,
+        "firsts": 21,
+        "first_rate": 0.328125,
+        "first_rate_ci95": [
+          0.22570557904469185,
+          0.450008941509085
+        ],
+        "avg_place": 2.359375,
+        "hands": 655,
+        "turns": 9788,
+        "wins": 160,
+        "win_rate": 0.24427480916030533,
+        "win_rate_ci95": [
+          0.21292404592350872,
+          0.27860764881889616
+        ],
+        "dealins": 79,
+        "dealin_rate": 0.12061068702290076,
+        "dealin_rate_ci95": [
+          0.09785655843569592,
+          0.14778897077915548
+        ]
+      }
+    },
+    "points_lost_per_hand": 649.6299037749815,
+    "target": {
+      "observations": 40967,
+      "events": 267255,
+      "hands": 2702,
+      "forced": 2032,
+      "reach_echoes": 570
+    },
+    "opponents": {
+      "observations": 123456,
+      "events": 801696,
+      "hands": 8106,
+      "inferences": 117014,
+      "duplicate_discards": 9522,
+      "forced": 6442,
+      "call_variants": 368
+    },
+    "schedule": {
+      "players": 4,
+      "candidate": "miai:A",
+      "rivals": [
+        "s42"
+      ],
+      "start": 2200000,
+      "count": 256,
+      "explore": false,
+      "riichienv": "0.4.12",
+      "files": {
+        "build-next/external/mikiri/riichi-4p-2612.safetensors": "00c647edef44bccef45b5df36ee5f2181fc6070bd26253968461dcb3892bae04",
+        "build-next/external/mikiri/native/Mikiri-2612-win-x64/libmikiri_c.dll": "05fbaa7621ad20c2f4413835cef278db6d99e83e970a221d30c8d3fa6fce783e",
+        "build-next/external/mikiri/native/Mikiri-2612-win-x64/mikiri.json": "7ddfeddcaea83c9843156706a66daade9a5738d6dc29e87ae626b3480c0a3871",
+        "build-next/external/s42/model.onnx": "30381bf21389e2d25d3edf48fed11bf772336ef3daeee67d1bdae7fb9dd30cb4"
+      },
+      "features": [
+        "shanten",
+        "outs",
+        "second",
+        "points",
+        "safe",
+        "loss",
+        "furiten",
+        "dora",
+        "ready_loss",
+        "lead_loss",
+        "chase_points",
+        "late_outs",
+        "dealer_points",
+        "tenpai_loss",
+        "late_safe",
+        "danger_max"
+      ]
+    },
+    "games_sha256": "0ecb66529059f879478466a15aacd2c5996c515ec3c5fba09040e2115080f914",
+    "placements": {
+      "3": 54,
+      "1": 70,
+      "2": 68,
+      "4": 64
+    },
+    "target_rate": 0.25,
+    "point_estimate_pass": true,
+    "lower_bound_pass": false,
+    "equal_seat_share": 0.25
+  },
+  "target_rate": 0.25,
+  "point_estimate_pass": true,
+  "lower_bound_pass": true,
+  "equal_seat_share": 0.25,
+  "live_status": "pending",
+  "throne_replay": null,
+  "native_replay_check": {
+    "completed": 16,
+    "requested": 16,
+    "errors": 0,
+    "metrics": {
+      "all": {
+        "count": 9788,
+        "hits1": 6870,
+        "hits3": 9157,
+        "top1": 0.7018798528810789,
+        "top3": 0.9355333060890887
+      },
+      "nonforced": {
+        "count": 9248,
+        "hits1": 6330,
+        "hits3": 8617,
+        "top1": 0.6844723183391004,
+        "top3": 0.9317690311418685
+      },
+      "discard": {
+        "count": 7100,
+        "hits1": 4422,
+        "hits3": 6476,
+        "top1": 0.6228169014084507,
+        "top3": 0.9121126760563381
+      },
+      "discard_action": {
+        "count": 7100,
+        "hits1": 4378,
+        "hits3": 6472,
+        "top1": 0.6166197183098592,
+        "top3": 0.9115492957746479
+      },
+      "reach_discard": {
+        "count": 61,
+        "hits1": 47,
+        "hits3": 60,
+        "top1": 0.7704918032786885,
+        "top3": 0.9836065573770492
+      },
+      "vs_riichi": {
+        "count": 1459,
+        "hits1": 1006,
+        "hits3": 1356,
+        "top1": 0.6895133653187114,
+        "top3": 0.9294037011651817
+      },
+      "all_last": {
+        "count": 544,
+        "hits1": 356,
+        "hits3": 492,
+        "top1": 0.6544117647058824,
+        "top3": 0.9044117647058824
+      },
+      "reach": {
+        "count": 126,
+        "hits1": 110,
+        "hits3": 124,
+        "top1": 0.873015873015873,
+        "top3": 0.9841269841269841
+      },
+      "call": {
+        "count": 313,
+        "hits1": 237,
+        "hits3": 313,
+        "top1": 0.7571884984025559,
+        "top3": 1.0
+      },
+      "pass": {
+        "count": 1559,
+        "hits1": 1460,
+        "hits3": 1559,
+        "top1": 0.9364977549711353,
+        "top3": 1.0
+      },
+      "win": {
+        "count": 134,
+        "hits1": 134,
+        "hits3": 134,
+        "top1": 1.0,
+        "top3": 1.0
+      }
+    },
+    "illegal": 0,
+    "sha256": "57d71c957d26b357f2bc78f20dd09cbc2831c68020c168947767ee9009510aac",
+    "illegal_candidates": 0,
+    "hands": 157,
+    "observations": 9839,
+    "ron": {
+      "compared_discards": 7041,
+      "different_discards": 2663,
+      "observed_ron": 67,
+      "recorded_ron_offer": 69,
+      "policy_ron_offer": 54,
+      "avoided_offer": 31,
+      "new_offer": 16,
+      "missed_observed_ron": 0,
+      "unclaimed_offer": 2
+    },
+    "changed_discards": 0,
+    "match_gains": 0,
+    "match_losses": 0
+  },
+  "replay_complete": false,
+  "ranked_fallbacks": 0,
+  "residual_sha256": null
+}
