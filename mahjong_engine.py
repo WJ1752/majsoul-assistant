@@ -440,6 +440,19 @@ class BoardState:
     concealed_kans: List[int] = field(default_factory=list)  # our closed quads, 34 indices
 
     post_riichi_safe: List[List[int]] = field(default_factory=lambda: [[], [], [], []])
+    # These discards have left the river and are already visible in a caller's meld.
+    called_discards: List[List[str]] = field(default_factory=lambda: [[], [], [], []])
+    honba: int = 0
+    riichi_sticks: int = 0
+
+    def river_history(self, seat: int) -> List[str]:
+        """All discards for safety checks. Calls do not preserve their original positions."""
+        return self.rivers[seat] + self.called_discards[seat]
+
+    @property
+    def honba_points(self) -> int:
+        """Total honba payment for estimates without a scored hand."""
+        return 100 * (self.player_count - 1) * self.honba
 
     @property
     def closed(self):
@@ -491,7 +504,7 @@ class CandidateEval:
     eff_points_score: float = 0.0
     def_points_score: float = 0.0
     yaku_tags: List[str] = field(default_factory=list)
-    # Average across live winning tiles. Zero for a ron without yaku.
+    # Average across live winning tiles. Zero when that ron is unavailable.
     dama_points: int = 0
     riichi_points: int = 0
     forecast: float = 0.0
@@ -713,8 +726,9 @@ def discard_risk(tile34, is_aka, board, visible34, dora_set34, *, details=None,
 
     active_opps = (1, 2) if board.player_count == 3 else (1, 2, 3)
     for p in active_opps:
-        rv_set = {code_to_34(c) for c in board.rivers[p]}
-        rv_len = len(board.rivers[p])
+        history = board.river_history(p)
+        rv_set = {code_to_34(c) for c in history}
+        rv_len = len(history)
         m_cnt = len(board.melds[p])
         is_r = board.riichi[p]
         opp_kita = board.kita[p] if p < len(board.kita) else 0
@@ -763,6 +777,10 @@ def discard_risk(tile34, is_aka, board, visible34, dora_set34, *, details=None,
             row = make_features(board, p, tile34, is_aka, visible34, list(dora_set34), danger, value)
             exposure, value = risk_model.predict(predictor, row)
             source = source_name
+        # Keep the model's rule_points input independent of table counters.
+        # The discarder pays honba only, and never pays for a safe tile.
+        if value:
+            value += board.honba_points
         loss += exposure * value
         if details is not None:
             details.append(OpponentRisk(p, round(danger, 2), round(exposure, 6),
@@ -775,7 +793,7 @@ def evaluate_danger(tile34, is_aka, board, visible34, dora_set34):
 
 
 def estimated_ron_value(board, p, tile34, is_aka, dora_set34):
-    """Uncalibrated cost conditional on ron. Unknown seat stays neutral."""
+    """Base ron cost before honba, shared with the risk training features."""
     seat = '东' if board.self_dealer else board.seat_wind
     winds = '东南西北'[:board.player_count]
     wind = winds[(winds.index(seat) + p) % len(winds)] if seat and seat in winds else ''
@@ -894,7 +912,7 @@ def _estimate_hand_value(
         pts = 16000
     else:
         pts = 24000
-    return round(han, 1), pts, tags
+    return round(han, 1), pts + board.honba_points + 1000 * board.riichi_sticks, tags
 
 
 def _next_waits(c13, uk_tiles, num_melds, p_cnt, fixed34, visible34, rules, closed):
@@ -928,7 +946,7 @@ def _next_waits(c13, uk_tiles, num_melds, p_cnt, fixed34, visible34, rules, clos
     return uk, uk_tiles, two_step
 
 
-def _ready_value(rules, hand, live, closed):
+def _ready_value(rules, hand, live, closed, *, can_ron=True):
     # Only tsumo is guaranteed to be a yaku in a closed, undeclared hand.
     state = tuple(hand)
     total = sum(n for _, n in live)
@@ -941,7 +959,10 @@ def _ready_value(rules, hand, live, closed):
         tsumo += n * value.points
         han += n * value.han
         tags.update(value.tags)
-        dama += n * rules.score(state, t, tsumo=False).points
+        if not can_ron:
+            continue
+        if not rules.riichi:
+            dama += n * rules.score(state, t, tsumo=False).points
         if closed:
             riichi += n * rules.score(state, t, tsumo=False, riichi=True).points
     return (round(han / total, 1), round(tsumo / total), sorted(tags),
@@ -968,20 +989,12 @@ def recommend_discards(board: BoardState) -> RecommendationResult:
     if p_cnt == 3:
         conf_dora += board.kita[0]
     conf_yakuhai = sum(hand_counts34[z] >= 3 or fixed34[z] >= 3 for z in board.value_honors())
-    confirmed_han = conf_dora + conf_yakuhai + int(board.riichi[0])
+    declared = board.closed and board.riichi[0]
+    confirmed_han = conf_dora + conf_yakuhai + int(declared)
 
     # Handle both 14-tile (3k+2, discard turn) and 13-tile (3k+1, waiting) gracefully
     cur_sh = calc_shanten(hand_counts34, num_melds, fixed34, p_cnt)
-    self_river34 = {code_to_34(c) for c in board.rivers[0]}
     kita_note = '手牌含北，需比较拔北与保留后的牌型' if (p_cnt == 3 and '4z' in board.hand) else ''
-
-    # Distinct candidate codes in hand (keep 0m vs 5m distinct!)
-    seen_codes = set()
-    candidate_codes: List[str] = []
-    for c in board.hand:
-        if c not in seen_codes:
-            seen_codes.add(c)
-            candidate_codes.append(c)
 
     if len(board.hand) % 3 != 2:
         # Not discard turn (e.g. 13 tiles): still compute current shanten & ukeire for display
@@ -994,7 +1007,8 @@ def recommend_discards(board: BoardState) -> RecommendationResult:
         route, progress, live = _open_progress(board, hand_counts34, visible34, sh, uk, uk_tiles)
         uk, uk_tiles = (progress, live) if route == sh else (0, [])
         if sh == 0:
-            ready_han, points, _, _, _ = _ready_value(rules, hand_counts34, uk_tiles, board.closed)
+            ready_han, points, _, _, _ = _ready_value(rules, hand_counts34, uk_tiles, board.closed,
+                                                      can_ron=False)
         else:
             ready_han, points, _ = _estimate_hand_value(hand_counts34, board, conf_dora, fixed34, sh, num_melds)
         if not board.closed and not uk:
@@ -1021,6 +1035,9 @@ def recommend_discards(board: BoardState) -> RecommendationResult:
         )
 
     raw_evals: List[CandidateEval] = []
+    self_river34 = {code_to_34(c) for c in board.river_history(0)}
+    # After riichi only the drawn tile can be discarded. Keep red fives distinct.
+    candidate_codes = board.hand[-1:] if declared else dict.fromkeys(board.hand)
 
     for code in candidate_codes:
         idx = code_to_34(code)
@@ -1069,7 +1086,8 @@ def recommend_discards(board: BoardState) -> RecommendationResult:
 
         dama = riichi = 0
         if sh == 0:
-            est_han, est_points, yaku_tags, dama, riichi = _ready_value(rules, c13, uk_tiles, board.closed)
+            est_han, est_points, yaku_tags, dama, riichi = _ready_value(
+                rules, c13, uk_tiles, board.closed, can_ron=not furiten)
             retained = conf_dora - int(aka) - dora_count
             if retained:
                 yaku_tags.append(f'宝牌×{retained}')
@@ -1115,7 +1133,7 @@ def recommend_discards(board: BoardState) -> RecommendationResult:
     best_sh = min(e.route_shanten for e in raw_evals)
     active_opps = (1, 2) if p_cnt == 3 else (1, 2, 3)
     any_riichi = any(board.riichi[p] for p in active_opps)
-    max_turn = max((len(board.rivers[p]) for p in active_opps), default=0)
+    max_turn = max((len(board.river_history(p)) for p in active_opps), default=0)
     early_tenpai = (p_cnt == 3 and best_sh == 0 and not any_riichi and max_turn <= 7
                     and all(len(board.melds[p]) < 2 for p in active_opps))
 

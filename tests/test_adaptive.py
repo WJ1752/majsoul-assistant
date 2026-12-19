@@ -138,6 +138,62 @@ class Planning(unittest.TestCase):
         planner.observe(self.board)
         self.assertEqual(planner.match, Match())
 
+    def test_reset_round_clears_dealer_repeat_but_keeps_configuration(self):
+        policies = {3: [1.]}
+        weights = (1.,) * 6
+        planner = Planner(Match((42000, 34000, 29000), 1, True), weights, -6, policies=policies)
+        self.board.round_label = '南2局'
+        self.board.seat_wind = '东'
+        self.board.riichi[1] = True
+        planner.apply(self.board, recommend_discards(self.board), -1)
+        self.assertTrue(planner.policy_applied)
+        self.assertTrue(planner.riichi_start)
+        self.assertEqual(planner.threat, 1.)
+
+        planner.reset_round()
+        self.assertIs(planner.policies, policies)
+        self.assertEqual((planner.weights, planner.aggression), (weights, -6))
+        self.assertEqual(planner.match, Match())
+        self.assertFalse(planner.policy_applied)
+        self.assertFalse(planner.riichi_start)
+        self.assertIsNone(planner.last)
+        self.assertEqual((planner.last_hand, planner.seat_wind, planner.round_label), ((), '', ''))
+        self.board.riichi[1] = False
+        planner.apply(self.board, self.advice, -1)
+        self.assertEqual(planner.threat, 0.)
+        self.assertTrue(planner.policy_applied)
+
+    def test_policy_flag_tracks_only_successful_rerank_in_current_apply(self):
+        planner = Planner(policies={3: [1.]})
+        planner.apply(self.board, self.advice, -1)
+        self.assertTrue(planner.policy_applied)
+        with patch('discard_policy.rerank', return_value=False) as rerank:
+            planner.apply(self.board, self.advice, -1)
+            rerank.assert_called_once()
+        self.assertFalse(planner.policy_applied)
+        planner.apply(self.board, self.advice, -1)
+        self.assertTrue(planner.policy_applied)
+        self.board.hand.pop()
+        planner.apply(self.board, recommend_discards(self.board), -1)
+        self.assertFalse(planner.policy_applied)
+
+    def test_passed_tiles_use_history_counts_without_assuming_call_order(self):
+        planner = Planner()
+        self.board.riichi[1] = True
+        self.board.called_discards[2] = ['1s']
+        self.board.rivers[2] = ['2s']
+        planner.observe(self.board)
+        self.board.rivers[2].append('0s')
+        planner.observe(self.board)
+        self.assertEqual(self.board.post_riichi_safe[1], [code_to_34('5s')])
+        self.board.called_discards[2].append(self.board.rivers[2].pop())
+        self.board.rivers[2].append('2s')
+        planner.observe(self.board)
+        self.assertEqual(self.board.post_riichi_safe[1], [code_to_34('2s'), code_to_34('5s')])
+        self.board.rivers[2].clear()
+        planner.observe(self.board)
+        self.assertFalse(self.board.post_riichi_safe[1])
+
     def test_dealer_lead_and_last_round_change_risk(self):
         def score(dealer, left, scores):
             planner = Planner(Match(scores, left, dealer))

@@ -1,0 +1,2 @@
+Miai Mahjong by nanomena, https://riichi.miai.moe/
+Modified policy under Miai Model License 1.0. Frozen Miai actor with an additional linear preference fitted to close discard pairs from exploratory self-play, terminal placements and counterfactual ron payments. No imitation distillation.

@@ -2,6 +2,8 @@
 
 Windows 桌面助手。通过游戏画面识别手牌、牌河、副露和操作提示，给出何切建议。**托管默认关闭**，启动时直接进入单页「智能推演」监控页。
 
+查看[最新离线验收记录](OFFLINE_RESULTS.md)和[训练与复现方法](OFFLINE.md)。完整事件流模型在模拟器里独立决策，桌面端只接入可选的轻量弃牌排序模型。两条路径分别报告成绩，王座真人实战仍待验证。
+
 ## 使用托管
 
 1. 双击 `dist/雀魂麻将助手.exe`，或按下方步骤从源码启动。
@@ -9,6 +11,8 @@ Windows 桌面助手。通过游戏画面识别手牌、牌河、副露和操作
 3. 页面右上选择「托管」「推荐」或「覆盖」。推荐只在面板显示拟执行的操作，覆盖会在游戏手牌上方显示评分前三的候选牌，托管才会点击游戏。覆盖标签支持鼠标穿透，颜色表示风险，绿色安全、黄色不确定、红色危险。
 4. 「攻守偏好」共 21 档，向左偏防守（最低 −10），向右偏进攻（最高 +10）。默认 0 档沿用原有评分，点击「恢复均衡」可归零。三麻、四麻和三种模式共用同一设置。
 5. 托管使用系统鼠标操作。**按 F8 或点击「停止托管」即可接手**。停止后页面继续显示最近一次牌桌信息。
+
+在右上角勾选「四麻新版排序」即可使用随程序打包的四麻弃牌树，建议先用「推荐」模式查看。开关仅对本次启动有效。切换时会停止当前会话，需手动重新开启。未勾选时沿用现有策略及环境变量配置，勾选时内置模型优先于 `MAJSOUL_POLICY_4`，三麻不变。该开关只影响桌面弃牌排序，完整事件流模型的对局成绩不适用于此开关。
 
 运行中可以调档，下次推演生效，无需重启。已发出的点击不会撤回。偏好自动保存在 `%USERPROFILE%\.majsoul-advisor\preferences.json`，旧配置会从均衡开始。恢复均衡会保留外部 AI 反馈权重，撤销反馈也会保留手动档位。导出数据中每条事件的 `aggression` 记录当时采用的档位。
 
@@ -215,10 +219,84 @@ $env:PYTHONPATH = (Resolve-Path build-next/trainer).Path
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -v
 .\.venv\Scripts\python.exe -m pip install pyinstaller
-.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --onefile --windowed --name '雀魂麻将助手' --add-data 'assets;assets' main_app.py
+.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --onefile --windowed --name '雀魂麻将助手' --add-data 'assets;assets' --add-data 'models/offline/shape4;models/offline/shape4' main_app.py
 ```
 
 测试覆盖决策、连续操作、合成画面识别、窗口检查和界面控制。测试使用模拟点击，不会向游戏发送输入。打包输出位于 `dist/雀魂麻将助手.exe`。
 
 独立脚本回放截图时，请在导入 NumPy 前设置 `OPENBLAS_NUM_THREADS=1`，与主程序一致。牌桌识别已并行运行，嵌套线程池会影响耗时测量。
 
+
+## 自对抗与独立对手验收
+
+源码版可直接选用[新版四麻弃牌树](models/offline/shape4/discard4.json)，保留同目录下的 report.json。该配置只作用于当前终端及其子进程。清除环境变量后重启即可恢复默认策略。
+
+~~~powershell
+$env:MAJSOUL_POLICY_4 = 'models/offline/shape4/discard4.json'
+build-next/venv/Scripts/python.exe -X utf8 main_app.py
+~~~
+
+下文保留桌面轻量弃牌模型的训练和对照方法。
+
+## 四麻弃牌候选与离线半庄评测
+
+使用 Python 3.14 和 requirements-training.txt。将上述王座牌谱 2022、2023、2024 三个年度分片各自前 8 MiB 保存为下列文件。脚本复用 train_risk 的去重、整场分区和结算检查。抽样种子来自整场记录哈希，默认以 1/40 的概率抽取未立直且存在多个不同牌码的弃牌决策。训练输入只取当时可见的牌、点况和原引擎评价。每次决策为一组，LightGBM LambdaRank 学习将实际弃牌排在前面。
+
+~~~powershell
+python train_policy.py build-next/2022.tar build-next/2023.tar build-next/2024.tar
+python benchmark_policy.py build-next/policy/discard4.json --start 640000 --count 16
+~~~
+
+report.json 的 top1 表示留出决策中首选与玩家弃牌完全相同的比例，红五单独计算。balanced_top1 是原静态综合评分在相同决策上的结果。模型和本地缓存位于 build-next/policy。原始数据和中间样本不随仓库分发。
+
+discard4.matches.json 记录每个种子的完整半庄结果。每场一个座位用候选模型排序，其余使用原静态策略，所有座位沿用原鸣牌与立直决策。模拟器提供合法动作和牌面信息，未经过屏幕识别或鼠标操作。此测试只能检验离线策略，不能估算王座之间一位率。桌面端默认策略保持不变。
+
+## 三麻训练与两种人数的配对评估
+
+三麻缺少可靠的真实结算样本。train_sanma_policy.py 在 600 个不同种子的单局中，用原推演评分减去每张合法弃牌实际即时荣和支付额的 0.009 倍来选择训练目标。已有评分包含预计损失，这一步会额外惩罚实际放铳。模拟器分支只提供标签，推理时看不到其他玩家暗手。按种子末位 0 至 7、8、9 分别训练、验证、测试。三麻 top1 只表示与该目标的一致程度。
+
+~~~powershell
+python -X utf8 train_sanma_policy.py
+python -X utf8 benchmark_policy.py build-next/sanma-policy/discard3.json --players 3 --paired --start 750000 --count 36 --output build-next/sanma-policy/paired.json
+python -X utf8 benchmark_policy.py build-next/policy/discard4.json --players 4 --paired --start 740000 --count 64 --output build-next/policy/paired.json
+~~~
+
+配对评估对每个种子用相同目标座位各跑两次，基准使用原策略，候选把排序模型的原始输出限制到 ±3 后乘以 8 加到推演评分上。两次都采用静态推演并提供距离末局的局数。first_rate 为半庄一位率，win_rate 为单局和牌率，dealin_rate 为单局放铳率。各自的 Wilson 区间仅供描述，未对同场各局的相关性作校正。三麻与四麻单独统计。
+
+源码版可用环境变量单独指定各自的候选模型。未指定的模式继续使用原策略。程序启动监控时校验同目录 report.json 的人数来源、树数和权重 SHA256。校验失败会停止启动本次监控。该配置不自动开启托管。建议先使用推荐模式检查识别与选牌。
+
+~~~powershell
+$env:MAJSOUL_POLICY_3 = 'build-next/sanma-policy/discard3.json'
+$env:MAJSOUL_POLICY_4 = 'build-next/policy/discard4.json'
+build-next/venv/Scripts/python.exe -X utf8 main_app.py
+~~~
+
+## 用半庄顺位调整弃牌评分
+
+train_rank.py 固定上一阶段的两套排序树，分别优化四个参数，控制原模型输出、危险度与预期放铳损失、估计打点、末两局点况压力的影响。旧版树列表对应全零参数。每个参数限制在 [-1, 1]，最终评分增量限制在 ±36。策略继续沿用原有鸣牌、立直与和牌判断。
+
+每对使用相同种子、首庄和目标座位。对四个参数沿随机方向各加减 0.55，分别完成半庄。终局奖励为 0.65 × 是否第一 + 0.35 × (人数 − 顺位) / (人数 − 1)，再扣除 0.05 × min(1, 每局平均放铳点数 / 2000)。将两侧奖励差乘以方向后按批次平均，用于更新参数。训练记录在 history.json，可核对每对的种子、参数方向、终局顺位、放铳代价和奖励差。四麻从 800000 开始每轮 24 对，三麻从 810000 开始每轮 18 对，默认各两轮。
+
+~~~powershell
+python -X utf8 train_rank.py --rounds 2 --workers 12
+python -X utf8 benchmark_policy.py build-next/rank4/discard4.json --players 4 --baseline-model build-next/policy/discard4.json --start 840000 --count 64 --workers 12 --output build-next/rank4/paired.json
+python -X utf8 benchmark_policy.py build-next/rank3/discard3.json --players 3 --baseline-model build-next/sanma-policy/discard3.json --start 850032 --count 36 --workers 12 --output build-next/rank3/paired.json
+~~~
+
+每个半庄固定从东一局零本场开始。目标座位和攻守档轮换，连续 4 × 人数 个种子覆盖所有组合各一次。RiichiEnv 会用起始庄家编号设置局号，旧版轮换首庄会跳过部分东场，所以旧半庄报告不用于验收。配对差值统一用候选减基准，一位率差的 Hoeffding 区间假设每对独立，样本较少时会很宽。--baseline-model 使用指定模型作对照，单独 --paired 则使用原静态策略。
+
+顺位候选沿用 MAJSOUL_POLICY_3 和 MAJSOUL_POLICY_4 的加载流程，模型与同目录 report.json 必须配套。评估由模拟器直接提供牌面和合法操作，未经过客户端识别与限时推演。程序不会自动发布候选权重或启用托管。
+
+## 用当前模型作为对手
+
+训练前需要上节产出的 rank3 和 rank4。每轮开始时，将当前参数固定给所有非目标席。目标席从同一个参数向量出发，沿同一方向正负扰动，各打一场完整半庄。每对共享种子、目标座位、首庄、攻守档和对手。整批结束才更新参数，下一轮对手同步使用更新结果。所有座位仍使用各自可见的信息。训练只调整四个评分系数，排序树、鸣牌和立直逻辑保持不变。
+
+~~~powershell
+python -X utf8 train_rank.py --selfplay --rounds 2 --workers 12
+python -X utf8 benchmark_policy.py build-next/selfrank4/discard4.json --players 4 --baseline-model build-next/rank4/discard4.json --opponent-model build-next/rank4/discard4.json --start 960000 --count 64 --workers 12 --output build-next/selfrank4/paired.json
+python -X utf8 benchmark_policy.py build-next/selfrank3/discard3.json --players 3 --baseline-model build-next/rank3/discard3.json --opponent-model build-next/rank3/discard3.json --start 970020 --count 36 --workers 12 --output build-next/selfrank3/paired.json
+~~~
+
+四麻每轮 32 对，三麻每轮 18 对。history.json 中的 center 是该轮冻结对手的参数，turns 按正负两个方向记录每个座位实际完成的模型排序次数。评估时，--baseline-model 决定对照场目标席的模型，--opponent-model 决定两场所有非目标席的固定模型。省略后者仍会对阵原静态策略。报告中的 opponent_turns 是非目标席排序次数之和。换了对手和种子后，只在同一配对报告内比较胜负变化。
+
+后续可用 --selfplay --generation 2 接续第一代参数和训练种子，另存到 selfrank4-g2、selfrank3-g2。再次运行同一代会重建该代训练输出，配对报告需按哈希核对。比较新一代时应另外选择未使用的评估种子。候选沿用已有模型加载入口，默认不启用。

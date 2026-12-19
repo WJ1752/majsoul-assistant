@@ -1,0 +1,817 @@
+{
+  "training": {
+    "train-3a": {
+      "players": 3,
+      "start": 1200000,
+      "count": 54,
+      "hands": 476,
+      "target": "miai:A",
+      "opponents": [
+        "miai:B",
+        "miai:A"
+      ],
+      "frozen_rivals": false,
+      "comparisons": 4703,
+      "sampled_alternatives": 1695
+    },
+    "train-3b": {
+      "players": 3,
+      "start": 1200060,
+      "count": 216,
+      "hands": 2002,
+      "target": "miai:A:build-next/league/policy-3a/event3.json",
+      "opponents": [
+        "miai:A",
+        "miai:B"
+      ],
+      "frozen_rivals": true,
+      "comparisons": 6576,
+      "sampled_alternatives": 2356
+    },
+    "train-4a": {
+      "players": 4,
+      "start": 1240000,
+      "count": 32,
+      "hands": 354,
+      "target": "miai:A",
+      "opponents": [
+        "miai:A",
+        "miai:B",
+        "miai:C"
+      ],
+      "frozen_rivals": false,
+      "comparisons": 5171,
+      "sampled_alternatives": 1807
+    },
+    "train-4d": {
+      "players": 4,
+      "start": 1240256,
+      "count": 512,
+      "hands": 5304,
+      "target": "miai:A",
+      "opponents": [
+        "miai:A",
+        "miai:B",
+        "miai:C"
+      ],
+      "frozen_rivals": true,
+      "comparisons": 20005,
+      "sampled_alternatives": 7067
+    },
+    "train-4extra": {
+      "players": 4,
+      "start": 1240032,
+      "count": 224,
+      "hands": 2369,
+      "target": "miai:A",
+      "opponents": [
+        "miai:A",
+        "miai:B",
+        "miai:C"
+      ],
+      "frozen_rivals": false,
+      "comparisons": 36230,
+      "sampled_alternatives": 12659
+    },
+    "train-4h": {
+      "players": 4,
+      "start": 1240768,
+      "count": 256,
+      "hands": 2711,
+      "target": "miaiH:A",
+      "opponents": [
+        "miai:A",
+        "miai:B",
+        "miai:C"
+      ],
+      "frozen_rivals": true,
+      "comparisons": 8577,
+      "sampled_alternatives": 2900
+    }
+  },
+  "weights": {
+    "policy-3a": {
+      "base": "miai:A",
+      "model_sha256": "f0a12d48a5bc4ce9278d58e738965e4b6e6b8cacb01c4d277534ff43e66372f1",
+      "parent_sha256": null,
+      "games": 54,
+      "decisions": 4703,
+      "different_payments": 21,
+      "changes": 154,
+      "training_sha256": [
+        "1572067a3d5b231d2b2563d4f035b916fda878650d2bcd594d4a339ed1f1e306"
+      ]
+    },
+    "policy-3b": {
+      "base": "miai:A",
+      "model_sha256": "5101a5b5f0b6fc8de9c02943fe0dbe829cf9840561c5263fdd842e78d7038707",
+      "parent_sha256": "f0a12d48a5bc4ce9278d58e738965e4b6e6b8cacb01c4d277534ff43e66372f1",
+      "games": 216,
+      "decisions": 6576,
+      "different_payments": 47,
+      "changes": 233,
+      "training_sha256": [
+        "1572067a3d5b231d2b2563d4f035b916fda878650d2bcd594d4a339ed1f1e306",
+        "402462b6149a986dda6341b0750a08b9c12f91e189bd9f8e78114b7c16c48ee4"
+      ]
+    },
+    "policy-4a": {
+      "base": "miai:A",
+      "model_sha256": "9a6690e54f71738d5b416808404e7829bdffd63071698c65dac9ce4c3849a6d1",
+      "parent_sha256": null,
+      "games": 32,
+      "decisions": 5171,
+      "different_payments": 34,
+      "changes": 115,
+      "training_sha256": [
+        "7a33a567cd3d8cd0e3541a334dea988b307c373090cdf2de6a7702770fc47d06"
+      ]
+    },
+    "policy-4b": {
+      "base": "miai:A",
+      "model_sha256": "805da91a5babfa557832d4658c5e8d940d05caf660b62e20677c0d331c6ceaab",
+      "parent_sha256": null,
+      "games": 256,
+      "decisions": 41401,
+      "different_payments": 234,
+      "changes": 561,
+      "training_sha256": [
+        "7a33a567cd3d8cd0e3541a334dea988b307c373090cdf2de6a7702770fc47d06",
+        "52ebf437689e1c415b798e5c15b60fd94ff1f13e243e249e69bd79c6cc45cc75"
+      ]
+    },
+    "policy-4c": {
+      "base": "miai:A",
+      "model_sha256": "0538616cc704c8d781168e33c415bc85338b1583dc838f8d441038f81a923814",
+      "parent_sha256": null,
+      "games": 256,
+      "decisions": 41401,
+      "different_payments": 234,
+      "changes": 475,
+      "score_baseline": {
+        "folds": 8,
+        "seat_hands": 10892,
+        "mean_rmse": 0.39128971221958914,
+        "score_rmse": 0.3309754722055271,
+        "raw_effect_std": 0.6473130907784402,
+        "adjusted_effect_std": 0.5631459138857781
+      },
+      "training_sha256": [
+        "7a33a567cd3d8cd0e3541a334dea988b307c373090cdf2de6a7702770fc47d06",
+        "52ebf437689e1c415b798e5c15b60fd94ff1f13e243e249e69bd79c6cc45cc75"
+      ]
+    },
+    "policy-4d": {
+      "base": "miai:A",
+      "model_sha256": "5e34ecfa4b8a2377826b3c3861bd4f0622578f50957019c22ac51326b71ebdba",
+      "parent_sha256": null,
+      "games": 512,
+      "decisions": 20005,
+      "different_payments": 125,
+      "changes": 266,
+      "score_baseline": {
+        "folds": 8,
+        "seat_hands": 21216,
+        "mean_rmse": 0.39128971221958914,
+        "score_rmse": 0.3226927619581904,
+        "raw_effect_std": 0.6544397713197821,
+        "adjusted_effect_std": 0.5536847215785475
+      },
+      "training_sha256": [
+        "f5ee92f8f8b614831a84f0c5e5c805f6e9c36eaa832b7e31c6cb52e8a3122250"
+      ]
+    },
+    "policy-4h": {
+      "base": "miaiH:A",
+      "model_sha256": "d957a9627e54d03d2bc2e9d7ab5cf7fb8832a28ef8ef6f779f3f5e44ba65d975",
+      "parent_sha256": null,
+      "games": 256,
+      "decisions": 8577,
+      "different_payments": 51,
+      "changes": 139,
+      "score_baseline": {
+        "folds": 8,
+        "seat_hands": 10844,
+        "mean_rmse": 0.3912897122195892,
+        "score_rmse": 0.3222535041993292,
+        "raw_effect_std": 0.6559553454571938,
+        "adjusted_effect_std": 0.5715891089633997
+      },
+      "training_sha256": [
+        "119e9703702032a28b63d569cb2b61e34fe1bfff798cfb39457d7efc4ce87a09"
+      ]
+    }
+  },
+  "pairs": {
+    "confirm-4b": {
+      "promote": false,
+      "candidate": {
+        "count": 192,
+        "hands": 2089,
+        "wins": 426,
+        "dealins": 259,
+        "firsts": 58,
+        "first_rate": 0.3020833333333333,
+        "first_rate_ci95": [
+          0.24154102487312903,
+          0.37038997044496114
+        ],
+        "avg_place": 2.4166666666666665,
+        "points_lost_per_hand": 667.927237912877,
+        "games_sha256": "577ec0574ea3cbedab769cc7d301cbbbf1bac136b32747a5c6cd3d07791ed9fd",
+        "model": "miai:A:build-next/league/policy-4b/event4.json",
+        "opponents": [
+          "mortal"
+        ],
+        "start": 1500000,
+        "backend": "cuda"
+      },
+      "baseline": {
+        "count": 192,
+        "hands": 2096,
+        "wins": 424,
+        "dealins": 258,
+        "firsts": 61,
+        "first_rate": 0.3177083333333333,
+        "first_rate_ci95": [
+          0.25597891360623376,
+          0.38658910839727034
+        ],
+        "avg_place": 2.421875,
+        "points_lost_per_hand": 664.3129770992366,
+        "games_sha256": "721d0202a96d3fbb54bbced613a40866ef07f8ac3020e394d5cd4c5307623453",
+        "model": "miai:A",
+        "opponents": [
+          "mortal"
+        ],
+        "start": 1500000,
+        "backend": "cuda"
+      },
+      "paired": {
+        "paired_first_gained": 0,
+        "paired_first_lost": 3,
+        "paired_both_first": 58,
+        "paired_neither_first": 131,
+        "paired_first_rate_diff": -0.015625,
+        "paired_first_rate_diff_ci95": [
+          -0.21165006892492136,
+          0.18040006892492136
+        ],
+        "paired_avg_place_diff": -0.005208333333333481,
+        "paired_dealins_diff": 1,
+        "paired_dealin_rate_diff": 0.0008911638206673261,
+        "points_lost_per_hand_diff": 3.614260813640385,
+        "changed_games": 24
+      }
+    },
+    "confirm-4c": {
+      "promote": false,
+      "candidate": {
+        "count": 192,
+        "hands": 2092,
+        "wins": 428,
+        "dealins": 260,
+        "firsts": 61,
+        "first_rate": 0.3177083333333333,
+        "first_rate_ci95": [
+          0.25597891360623376,
+          0.38658910839727034
+        ],
+        "avg_place": 2.3958333333333335,
+        "points_lost_per_hand": 668.1644359464627,
+        "games_sha256": "c1de4a505665d4adc16f83cafa9db565dc29a964a7b85f2fb9bbe2cd31ba6d94",
+        "model": "miai:A:build-next/league/policy-4c/event4.json",
+        "opponents": [
+          "mortal"
+        ],
+        "start": 1500000,
+        "backend": "cuda"
+      },
+      "baseline": {
+        "count": 192,
+        "hands": 2096,
+        "wins": 424,
+        "dealins": 258,
+        "firsts": 61,
+        "first_rate": 0.3177083333333333,
+        "first_rate_ci95": [
+          0.25597891360623376,
+          0.38658910839727034
+        ],
+        "avg_place": 2.421875,
+        "points_lost_per_hand": 664.3129770992366,
+        "games_sha256": "721d0202a96d3fbb54bbced613a40866ef07f8ac3020e394d5cd4c5307623453",
+        "model": "miai:A",
+        "opponents": [
+          "mortal"
+        ],
+        "start": 1500000,
+        "backend": "cuda"
+      },
+      "paired": {
+        "paired_first_gained": 1,
+        "paired_first_lost": 1,
+        "paired_both_first": 60,
+        "paired_neither_first": 130,
+        "paired_first_rate_diff": 0.0,
+        "paired_first_rate_diff_ci95": [
+          -0.19602506892492136,
+          0.19602506892492136
+        ],
+        "paired_avg_place_diff": -0.02604166666666652,
+        "paired_dealins_diff": 2,
+        "paired_dealin_rate_diff": 0.0011913797381518931,
+        "points_lost_per_hand_diff": 3.8514588472261266,
+        "changed_games": 21
+      }
+    },
+    "confirm2-4d": {
+      "promote": false,
+      "candidate": {
+        "count": 384,
+        "hands": 4158,
+        "wins": 886,
+        "dealins": 464,
+        "firsts": 115,
+        "first_rate": 0.2994791666666667,
+        "first_rate_ci95": [
+          0.2558377718921978,
+          0.34709276454847476
+        ],
+        "avg_place": 2.3828125,
+        "points_lost_per_hand": 579.2207792207793,
+        "games_sha256": "03f7adf03713485c42abb8e77a344aaeefde2c9bf2963d514c33f75c16c16e60",
+        "model": "miai:A:build-next/league/policy-4d/event4.json",
+        "opponents": [
+          "mortal"
+        ],
+        "start": 1510000,
+        "backend": "native"
+      },
+      "baseline": {
+        "count": 384,
+        "hands": 4159,
+        "wins": 889,
+        "dealins": 457,
+        "firsts": 118,
+        "first_rate": 0.3072916666666667,
+        "first_rate_ci95": [
+          0.26324393718401823,
+          0.3551568380966281
+        ],
+        "avg_place": 2.3854166666666665,
+        "points_lost_per_hand": 575.3065640779033,
+        "games_sha256": "e3ac8cf0285a11b458e61e65a0b8e3d2fdaffaf4912ef61444950db60ebae370",
+        "model": "miai:A",
+        "opponents": [
+          "mortal"
+        ],
+        "start": 1510000,
+        "backend": "native"
+      },
+      "paired": {
+        "paired_first_gained": 3,
+        "paired_first_lost": 6,
+        "paired_both_first": 112,
+        "paired_neither_first": 263,
+        "paired_first_rate_diff": -0.0078125,
+        "paired_first_rate_diff_ci95": [
+          -0.14642315551937227,
+          0.13079815551937227
+        ],
+        "paired_avg_place_diff": -0.0026041666666665186,
+        "paired_dealins_diff": 7,
+        "paired_dealin_rate_diff": 0.0017099283749920924,
+        "points_lost_per_hand_diff": 3.914215142875946,
+        "changed_games": 50
+      }
+    },
+    "confirm2-4h": {
+      "promote": false,
+      "candidate": {
+        "count": 384,
+        "hands": 4131,
+        "wins": 896,
+        "dealins": 445,
+        "firsts": 109,
+        "first_rate": 0.2838541666666667,
+        "first_rate_ci95": [
+          0.24107261517237377,
+          0.3309174435883512
+        ],
+        "avg_place": 2.3776041666666665,
+        "points_lost_per_hand": 572.5974340353425,
+        "games_sha256": "c2c77210bc3548417063015328ed42ef144efbadfd9f367bd169de3ea2f53971",
+        "model": "miaiH:A:build-next/league/policy-4h/event4.json",
+        "opponents": [
+          "mortal"
+        ],
+        "start": 1510000,
+        "backend": "native"
+      },
+      "baseline": {
+        "count": 384,
+        "hands": 4159,
+        "wins": 889,
+        "dealins": 457,
+        "firsts": 118,
+        "first_rate": 0.3072916666666667,
+        "first_rate_ci95": [
+          0.26324393718401823,
+          0.3551568380966281
+        ],
+        "avg_place": 2.3854166666666665,
+        "points_lost_per_hand": 575.3065640779033,
+        "games_sha256": "e3ac8cf0285a11b458e61e65a0b8e3d2fdaffaf4912ef61444950db60ebae370",
+        "model": "miai:A",
+        "opponents": [
+          "mortal"
+        ],
+        "start": 1510000,
+        "backend": "native"
+      },
+      "paired": {
+        "paired_first_gained": 48,
+        "paired_first_lost": 57,
+        "paired_both_first": 61,
+        "paired_neither_first": 218,
+        "paired_first_rate_diff": -0.0234375,
+        "paired_first_rate_diff_ci95": [
+          -0.16204815551937227,
+          0.11517315551937227
+        ],
+        "paired_avg_place_diff": -0.0078125,
+        "paired_dealins_diff": -12,
+        "paired_dealin_rate_diff": -0.002160082030966029,
+        "points_lost_per_hand_diff": -2.709130042560787,
+        "changed_games": 312
+      }
+    },
+    "desk-4shape": {
+      "promote": true,
+      "candidate": {
+        "count": 64,
+        "hands": 685,
+        "wins": 144,
+        "dealins": 103,
+        "firsts": 8,
+        "first_rate": 0.125,
+        "first_rate_ci95": [
+          0.06472242663330455,
+          0.22774561821129943
+        ],
+        "avg_place": 2.78125,
+        "points_lost_per_hand": 686.7153284671533,
+        "games_sha256": "61aafd09ccd56a295618f92bb29cbe6fce5ea18b75b9b2a0df6044c4c64eaa7b",
+        "model": "desktop:build-next/shape/model/discard4.json",
+        "opponents": [
+          "mortal"
+        ],
+        "start": 2300000,
+        "backend": "native"
+      },
+      "baseline": {
+        "count": 64,
+        "hands": 680,
+        "wins": 150,
+        "dealins": 111,
+        "firsts": 6,
+        "first_rate": 0.09375,
+        "first_rate_ci95": [
+          0.04367825258519838,
+          0.18982879599645594
+        ],
+        "avg_place": 2.9375,
+        "points_lost_per_hand": 943.5294117647059,
+        "games_sha256": "166ee4667c61c3c82901611af7583a51909918e55feec399c3f4456986b5d6ca",
+        "model": "desktop:build-next/policy/discard4.json",
+        "opponents": [
+          "mortal"
+        ],
+        "start": 2300000,
+        "backend": "native"
+      },
+      "paired": {
+        "paired_first_gained": 6,
+        "paired_first_lost": 4,
+        "paired_both_first": 2,
+        "paired_neither_first": 52,
+        "paired_first_rate_diff": 0.03125,
+        "paired_first_rate_diff_ci95": [
+          -0.3082753789351549,
+          0.3707753789351549
+        ],
+        "paired_avg_place_diff": -0.15625,
+        "paired_dealins_diff": -8,
+        "paired_dealin_rate_diff": -0.012870330613997422,
+        "points_lost_per_hand_diff": -256.81408329755254,
+        "changed_games": 64
+      }
+    },
+    "dev-3a": {
+      "promote": true,
+      "candidate": {
+        "count": 48,
+        "hands": 460,
+        "wins": 145,
+        "dealins": 54,
+        "firsts": 26,
+        "first_rate": 0.5416666666666666,
+        "first_rate_ci95": [
+          0.4029107454564981,
+          0.6742475770713254
+        ],
+        "avg_place": 1.6458333333333333,
+        "points_lost_per_hand": 970.0,
+        "games_sha256": "db45f8dd946ce2350d96cc59a6a489d477a0ad21536dba39650a43407c7dda87",
+        "model": "miai:A:build-next/league/policy-3a/event3.json",
+        "opponents": [
+          "hakugin"
+        ],
+        "start": 1410000,
+        "backend": "native"
+      },
+      "baseline": {
+        "count": 48,
+        "hands": 459,
+        "wins": 144,
+        "dealins": 54,
+        "firsts": 25,
+        "first_rate": 0.5208333333333334,
+        "first_rate_ci95": [
+          0.38329232303342803,
+          0.6552868382304837
+        ],
+        "avg_place": 1.6666666666666667,
+        "points_lost_per_hand": 981.4814814814815,
+        "games_sha256": "431220b10d714976641755831b4b13862ced18dbe5e771004c60415b9c9013fa",
+        "model": "miai:A",
+        "opponents": [
+          "hakugin"
+        ],
+        "start": 1410000,
+        "backend": "native"
+      },
+      "paired": {
+        "paired_first_gained": 1,
+        "paired_first_lost": 0,
+        "paired_both_first": 25,
+        "paired_neither_first": 22,
+        "paired_first_rate_diff": 0.020833333333333332,
+        "paired_first_rate_diff_ci95": [
+          -0.3712168045165094,
+          0.41288347118317603
+        ],
+        "paired_avg_place_diff": -0.02083333333333348,
+        "paired_dealins_diff": 0,
+        "paired_dealin_rate_diff": -0.0002557544757033209,
+        "points_lost_per_hand_diff": -11.481481481481524,
+        "changed_games": 4
+      }
+    },
+    "dev-3b": {
+      "promote": false,
+      "candidate": {
+        "count": 48,
+        "hands": 461,
+        "wins": 144,
+        "dealins": 54,
+        "firsts": 25,
+        "first_rate": 0.5208333333333334,
+        "first_rate_ci95": [
+          0.38329232303342803,
+          0.6552868382304837
+        ],
+        "avg_place": 1.6666666666666667,
+        "points_lost_per_hand": 967.8958785249457,
+        "games_sha256": "d0e35d40573b79447dc7c7538420858478354874ee118673665e0d9bfa620a9f",
+        "model": "miai:A:build-next/league/policy-3b/event3.json",
+        "opponents": [
+          "hakugin"
+        ],
+        "start": 1410000,
+        "backend": "native"
+      },
+      "baseline": {
+        "count": 48,
+        "hands": 460,
+        "wins": 145,
+        "dealins": 54,
+        "firsts": 26,
+        "first_rate": 0.5416666666666666,
+        "first_rate_ci95": [
+          0.4029107454564981,
+          0.6742475770713254
+        ],
+        "avg_place": 1.6458333333333333,
+        "points_lost_per_hand": 970.0,
+        "games_sha256": "db45f8dd946ce2350d96cc59a6a489d477a0ad21536dba39650a43407c7dda87",
+        "model": "miai:A:build-next/league/policy-3a/event3.json",
+        "opponents": [
+          "hakugin"
+        ],
+        "start": 1410000,
+        "backend": "native"
+      },
+      "paired": {
+        "paired_first_gained": 0,
+        "paired_first_lost": 1,
+        "paired_both_first": 25,
+        "paired_neither_first": 22,
+        "paired_first_rate_diff": -0.020833333333333332,
+        "paired_first_rate_diff_ci95": [
+          -0.41288347118317603,
+          0.3712168045165094
+        ],
+        "paired_avg_place_diff": 0.02083333333333348,
+        "paired_dealins_diff": 0,
+        "paired_dealin_rate_diff": -0.00025464491181741156,
+        "points_lost_per_hand_diff": -2.104121475054285,
+        "changed_games": 4
+      }
+    },
+    "dev-4a": {
+      "promote": false,
+      "candidate": {
+        "count": 48,
+        "hands": 494,
+        "wins": 110,
+        "dealins": 55,
+        "firsts": 19,
+        "first_rate": 0.3958333333333333,
+        "first_rate_ci95": [
+          0.2702082786059137,
+          0.5368959150745275
+        ],
+        "avg_place": 2.2083333333333335,
+        "points_lost_per_hand": 561.5384615384615,
+        "games_sha256": "cba73bc5b7c0f13ab7a10625638b7c7eb25de55bad0ff2d24cc50abc9842e2a4",
+        "model": "miai:A:build-next/league/policy-4a/event4.json",
+        "opponents": [
+          "mortal"
+        ],
+        "start": 1400000,
+        "backend": "native"
+      },
+      "baseline": {
+        "count": 48,
+        "hands": 499,
+        "wins": 114,
+        "dealins": 56,
+        "firsts": 18,
+        "first_rate": 0.375,
+        "first_rate_ci95": [
+          0.25215266760868205,
+          0.5163723648078473
+        ],
+        "avg_place": 2.1458333333333335,
+        "points_lost_per_hand": 578.1563126252505,
+        "games_sha256": "422145b31dd27191db9556550edaff2c7686e52fb34d278a68c7b4b3c6b94fe1",
+        "model": "miai:A",
+        "opponents": [
+          "mortal"
+        ],
+        "start": 1400000,
+        "backend": "native"
+      },
+      "paired": {
+        "paired_first_gained": 1,
+        "paired_first_lost": 0,
+        "paired_both_first": 18,
+        "paired_neither_first": 29,
+        "paired_first_rate_diff": 0.020833333333333332,
+        "paired_first_rate_diff_ci95": [
+          -0.3712168045165094,
+          0.41288347118317603
+        ],
+        "paired_avg_place_diff": 0.0625,
+        "paired_dealins_diff": -1,
+        "paired_dealin_rate_diff": -0.0008884165091316287,
+        "points_lost_per_hand_diff": -16.61785108678896,
+        "changed_games": 9
+      }
+    },
+    "dev-4b": {
+      "promote": false,
+      "candidate": {
+        "count": 48,
+        "hands": 506,
+        "wins": 114,
+        "dealins": 56,
+        "firsts": 19,
+        "first_rate": 0.3958333333333333,
+        "first_rate_ci95": [
+          0.2702082786059137,
+          0.5368959150745275
+        ],
+        "avg_place": 2.1875,
+        "points_lost_per_hand": 543.4782608695652,
+        "games_sha256": "7d786fb2c8912c3fc90dd4b6092b4c8e71a3605892be84a98e49d03736a6f64b",
+        "model": "miai:A:build-next/league/policy-4b/event4.json",
+        "opponents": [
+          "mortal"
+        ],
+        "start": 1400000,
+        "backend": "native"
+      },
+      "baseline": {
+        "count": 48,
+        "hands": 499,
+        "wins": 114,
+        "dealins": 56,
+        "firsts": 18,
+        "first_rate": 0.375,
+        "first_rate_ci95": [
+          0.25215266760868205,
+          0.5163723648078473
+        ],
+        "avg_place": 2.1458333333333335,
+        "points_lost_per_hand": 578.1563126252505,
+        "games_sha256": "422145b31dd27191db9556550edaff2c7686e52fb34d278a68c7b4b3c6b94fe1",
+        "model": "miai:A",
+        "opponents": [
+          "mortal"
+        ],
+        "start": 1400000,
+        "backend": "native"
+      },
+      "paired": {
+        "paired_first_gained": 1,
+        "paired_first_lost": 0,
+        "paired_both_first": 18,
+        "paired_neither_first": 29,
+        "paired_first_rate_diff": 0.020833333333333332,
+        "paired_first_rate_diff_ci95": [
+          -0.3712168045165094,
+          0.41288347118317603
+        ],
+        "paired_avg_place_diff": 0.04166666666666652,
+        "paired_dealins_diff": 0,
+        "paired_dealin_rate_diff": -0.0015525121389023122,
+        "points_lost_per_hand_diff": -34.67805175568526,
+        "changed_games": 11
+      }
+    },
+    "dev-4c": {
+      "promote": true,
+      "candidate": {
+        "count": 48,
+        "hands": 499,
+        "wins": 116,
+        "dealins": 60,
+        "firsts": 20,
+        "first_rate": 0.4166666666666667,
+        "first_rate_ci95": [
+          0.2884966777841157,
+          0.5571866771602372
+        ],
+        "avg_place": 2.1458333333333335,
+        "points_lost_per_hand": 576.7535070140281,
+        "games_sha256": "669d8efc7620aea2a392204f36dcac62ecc05a29be139c63b71fd65233da5dd2",
+        "model": "miai:A:build-next/league/policy-4c/event4.json",
+        "opponents": [
+          "mortal"
+        ],
+        "start": 1400000,
+        "backend": "native"
+      },
+      "baseline": {
+        "count": 48,
+        "hands": 499,
+        "wins": 114,
+        "dealins": 56,
+        "firsts": 18,
+        "first_rate": 0.375,
+        "first_rate_ci95": [
+          0.25215266760868205,
+          0.5163723648078473
+        ],
+        "avg_place": 2.1458333333333335,
+        "points_lost_per_hand": 578.1563126252505,
+        "games_sha256": "422145b31dd27191db9556550edaff2c7686e52fb34d278a68c7b4b3c6b94fe1",
+        "model": "miai:A",
+        "opponents": [
+          "mortal"
+        ],
+        "start": 1400000,
+        "backend": "native"
+      },
+      "paired": {
+        "paired_first_gained": 2,
+        "paired_first_lost": 0,
+        "paired_both_first": 18,
+        "paired_neither_first": 28,
+        "paired_first_rate_diff": 0.041666666666666664,
+        "paired_first_rate_diff_ci95": [
+          -0.35038347118317603,
+          0.4337168045165094
+        ],
+        "paired_avg_place_diff": 0.0,
+        "paired_dealins_diff": 4,
+        "paired_dealin_rate_diff": 0.00801603206412825,
+        "points_lost_per_hand_diff": -1.4028056112224476,
+        "changed_games": 12
+      }
+    }
+  }
+}

@@ -166,6 +166,24 @@ class Controls(unittest.TestCase):
         self.assertEqual(page.prefs.aggression, 0)
         self.target.click.assert_not_called()
 
+    @patch.dict('os.environ', MAJSOUL_POLICY_4='', MAJSOUL_POLICY_3='')
+    def test_bundled_four_player_policy_is_opt_in_and_switching_stops_session(self):
+        ui = self.ui
+        page = ui.dashboard
+        ui.root.update()
+        self.assertTrue(page.shape4.winfo_ismapped())
+        page.run.invoke()
+        self.assertFalse(ui._autoplay[0].planner.policies)
+        page.shape4.invoke()
+        self.assertIsNone(ui._autoplay)
+        page.run.invoke()
+        policies = ui._autoplay[0].planner.policies
+        self.assertEqual(set(policies), {4})
+        self.assertEqual(policies[4]['version'], 2)
+        page.shape4.invoke()
+        self.assertIsNone(ui._autoplay)
+        self.target.click.assert_not_called()
+
     def test_style_invalidates_in_flight_input_and_old_scores(self):
         ui = self.ui
         page = ui.dashboard

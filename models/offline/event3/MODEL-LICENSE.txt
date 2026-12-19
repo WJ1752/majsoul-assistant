@@ -1,0 +1,61 @@
+Miai Model License 1.0
+Copyright (c) 2026 nanomena
+
+1. Scope
+
+This license applies to the Miai Riichi model weights distributed with
+this notice (the "Models"). It does not change the licenses of Mikiri,
+Miai Riichi Viewer, or any other software.
+
+A "Derivative Model" is a model made by modifying, fine-tuning, merging,
+quantizing, pruning or otherwise adapting the Models or a Derivative
+Model. It also includes a model trained to reproduce their behavior
+through knowledge distillation, including by training on their move
+recommendations, action probabilities, evaluations, intermediate
+representations or synthetic examples. This applies even when the
+resulting model has a different architecture.
+
+Ordinary outputs such as game records, analysis and reports are not
+Derivative Models. Neither are independent software, independently
+trained models, or models that are merely evaluated against the Models.
+
+2. Permission
+
+Subject to these terms, nanomena grants you a worldwide, royalty-free,
+non-exclusive license to use, reproduce, study, modify, fine-tune,
+distill and distribute the Models and to create, use and distribute
+Derivative Models, for any purpose, including commercial use.
+
+3. Attribution and sharing under the same terms
+
+When you distribute the Models or a Derivative Model, including as part
+of an application, you must:
+
+- License those weights to recipients under this same Miai Model
+  License 1.0, without imposing additional restrictions on the rights
+  granted here.
+- Include a copy of this license and retain the copyright notice.
+- Credit "Miai Mahjong by nanomena" and include https://riichi.miai.moe/
+  in the accompanying documentation or notices.
+- For a Derivative Model, identify it as modified and describe the
+  changes, including whether distillation was used.
+
+These conditions apply to the weights, including any further Derivative
+Models. They do not require you to publish a privately used model,
+training data or unrelated application source code. Providing an
+inference service without transferring weights does not by itself
+constitute distribution under this license.
+
+4. Other rights
+
+No permission to imply endorsement or use trademarks beyond reasonable
+attribution is granted. This license does not limit rights you already
+have under applicable law.
+
+5. Disclaimer
+
+The Models are provided "as is", without warranties of any kind,
+including merchantability, fitness for a particular purpose and
+noninfringement. To the extent permitted by applicable law, the authors
+and distributors are not liable for any claim, damages or other
+liability arising from the Models or their use.

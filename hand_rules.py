@@ -43,6 +43,9 @@ class Rules:
     sanma: bool
     seat: int | None
     round_wind: int | None
+    riichi: bool = False
+    honba: int = 0
+    riichi_sticks: int = 0
 
     @classmethod
     def from_board(cls, board, discard=''):
@@ -56,7 +59,8 @@ class Rules:
         return cls(groups, tuple(code_to_34(t) for t in tiles if is_aka5(t)),
                    tuple(code_to_34(t)*4 for t in board.dora_indicators), board.kita[0],
                    board.player_count == 3, _wind('东' if board.self_dealer else board.seat_wind),
-                   _wind(board.round_label[:1]))
+                   _wind(board.round_label[:1]), board.closed and board.riichi[0],
+                   board.honba, board.riichi_sticks)
 
     @lru_cache(maxsize=32768)
     def score(self, before, draw, *, tsumo=True, riichi=False, last=False):
@@ -79,7 +83,9 @@ class Rules:
         tiles.extend(take(i) for i, n in enumerate(before) for _ in range(n))
         win = take(draw)
         tiles.append(win)
-        config = HandConfig(is_tsumo=tsumo, is_riichi=riichi, is_haitei=tsumo and last,
+        # Only deposits already on the table contribute to the projected gain.
+        config = HandConfig(is_tsumo=tsumo, is_riichi=self.riichi or riichi, is_haitei=tsumo and last,
+                            tsumi_number=self.honba, kyoutaku_number=self.riichi_sticks,
                             player_wind=self.seat, round_wind=self.round_wind, num_nuki_dora=self.norths,
                             options=OptionalRules(has_open_tanyao=True, has_aka_dora=False,
                                                   is_three_player=self.sanma))

@@ -19,7 +19,10 @@ def features(board, p, tile, red, visible, doras, danger, rule_points):
     wind = (winds.index(seat) + p) % len(winds) if seat and seat in winds else -1
     round_id = '东南西北'.find(board.round_label[:1] or '?')
     honors = (31, 32, 33, 27 + wind if wind >= 0 else -1, 27 + round_id if round_id >= 0 else -1)
-    river = list(map(code_to_34, board.rivers[p]))
+    # Both v1 models learned counts and recency from unclaimed discards.
+    # river_history() includes calls without their original turn positions.
+    rivers = [list(map(code_to_34, r)) for r in board.rivers]
+    river = rivers[p]
     suit = tile // 9
     rank = tile % 9
     suji = wall = neighbor = 0
@@ -37,7 +40,6 @@ def features(board, p, tile, red, visible, doras, danger, rule_points):
             bonus += honors.count(ids[0])
         bonus += sum(doras.count(x) for x in ids) + sum(x.startswith('0') for x in group)
         meld_suit += int(bool(ids) and ids[0] // 9 == suit)
-    rivers = [list(map(code_to_34, r)) for r in board.rivers]
     return (int(danger*100), int(rule_points), int(board.riichi[p]), len(river), len(groups),
             int(wind == 0), honors.count(tile), min(rank, 8-rank) if tile < 27 else 5,
             visible[tile], int(red), doras.count(tile),

@@ -79,7 +79,7 @@ def valid_hand(board: BoardState) -> bool:
 
 def _can_ron(board: BoardState, offered: str) -> bool:
     waits = winning_tiles(counts(board.hand), len(board.melds[0]), board.player_count, board.fixed_counts())
-    if not waits or any(code_to_34(c) in waits for c in board.rivers[0]):
+    if not waits or any(code_to_34(c) in waits for c in board.river_history(0)):
         return False
     if offered:
         return code_to_34(offered) in waits
@@ -178,24 +178,36 @@ def _rank(candidate: CandidateEval, strategy: str):
     return (getattr(candidate, field), candidate.eff_score, -candidate.danger)
 
 
-def _rank_after_call(board, candidate, settings):
-    # Use the same priorities when choosing a meld and when it is time to discard.
-    viable = candidate.route_ukeire > 0 and candidate.route_shanten == candidate.shanten
-    keeps_yaku = settings.calls != '择机吃碰' or viable
-    strategy = '牌效+防御' if settings.strategy == '智能推演' and not candidate.adaptive_score else settings.strategy
-    return keeps_yaku, _rank(candidate, strategy)
+def _discard_after_call(advice, call, settings):
+    """Use the same legal discards and yaku priorities before and after a call."""
+    illegal = forbidden_discards(call)
+    strategy = settings.strategy
+    # Unplanned recommendations have no adaptive scores. A single zero is a valid score.
+    if strategy == '智能推演' and not any(c.adaptive_score for c in advice.candidates):
+        strategy = '牌效+防御'
+
+    def rank(candidate):
+        viable = candidate.route_ukeire > 0 and candidate.route_shanten == candidate.shanten
+        keeps_yaku = settings.calls != '择机吃碰' or viable
+        return keeps_yaku, _rank(candidate, strategy)
+
+    legal = (c for c in advice.candidates if c.idx34 not in illegal)
+    best = max(legal, key=rank, default=None)
+    return best, rank(best) if best else None
 
 
 def _take_from_river(board, offered, chi=False):
-    rivers = [r.copy() for r in board.rivers]
+    """Move a claimed tile out of the visible river, retaining its source for safety."""
     for seat in ((3,) if chi else range(1, board.player_count)):
-        if rivers[seat] and rivers[seat][-1] == offered:
-            rivers[seat].pop()
-            break
-    return rivers
+        if board.rivers[seat] and board.rivers[seat][-1] == offered:
+            rivers = [r.copy() for r in board.rivers]
+            called = [r.copy() for r in board.called_discards]
+            called[seat].append(rivers[seat].pop())
+            return replace(board, rivers=rivers, called_discards=called)
+    return board
 
 
-def _best_call(board, advice, buttons, offered, settings, caution):
+def _best_call(board, advice, buttons, offered, settings, caution, *, planner=None):
     if settings.calls == '不吃碰' or board.riichi[0]:
         return 0., None
     eager = settings.calls == '有就吃碰'
@@ -207,17 +219,18 @@ def _best_call(board, advice, buttons, offered, settings, caution):
             hand.remove(code)
         groups = board.melds[0] + [[*call.consume, offered]]
         # The called tile moves from the river into our meld.
-        rivers = _take_from_river(board, offered, call.kind == 'chi')
-        after = replace(board, hand=hand, rivers=rivers, melds=[groups, *board.melds[1:]])
+        source = _take_from_river(board, offered, call.kind == 'chi')
+        after = replace(source, hand=hand, melds=[groups, *board.melds[1:]])
         if not valid_hand(after):
             continue
-        illegal = forbidden_discards(call)
-        result = recommend_discards(after)
-        legal = [c for c in result.candidates if c.idx34 not in illegal]
-        cand = max(legal, key=lambda c: _rank_after_call(after, c, settings), default=None)
+        if planner is not None and settings.strategy == '智能推演':
+            result = planner.preview_discards(after)
+        else:
+            result = recommend_discards(after)
+        cand, discard_rank = _discard_after_call(result, call, settings)
         if not cand:
             continue
-        viable, score = _rank_after_call(after, cand, settings)
+        viable, score = discard_rank
         # Compare passing with the forced discard, including its immediate
         # risk and the lost ability to riichi. An empty wait earns no speed.
         gain = _position(cand.shanten, cand.ukeire, cand.est_points) - base
@@ -253,10 +266,10 @@ def _replacements(board, offered, drawing, buttons, settings):
         consume = tuple(c for c in board.hand if code_to_34(c) == tile)
         groups = board.melds[0].copy()
         concealed = board.concealed_kans.copy()
-        rivers = board.rivers
+        source = board
         if not drawing and n == 3 and tile == code_to_34(offered):
             groups.append([*consume, offered])
-            rivers = _take_from_river(board, offered)
+            source = _take_from_river(board, offered)
         elif drawing and n == 4:
             groups.append(list(consume))
             concealed.append(tile)
@@ -266,7 +279,7 @@ def _replacements(board, offered, drawing, buttons, settings):
         else:
             continue
         rest = [c for c in board.hand if code_to_34(c) != tile]
-        after = replace(board, hand=rest, rivers=rivers, melds=[groups, *board.melds[1:]],
+        after = replace(source, hand=rest, melds=[groups, *board.melds[1:]],
                         concealed_kans=concealed)
         if valid_hand(after):
             yield Action('kan', consume=consume, called='' if drawing else offered), after
@@ -279,13 +292,13 @@ def _position(shanten, ukeire, points):
     return -32 * shanten + min(24, ukeire * (1.4 if not shanten else .7)) + min(32, points / 1000)
 
 
-def _declaration(board, advice, buttons, settings, offered, candidate):
+def _declaration(board, advice, buttons, settings, offered, candidate, *, planner=None):
     drawing = len(board.hand) % 3 == 2
     threat = sum(board.riichi[1:]) + .15 * sum(map(len, board.melds[1:]))
     caution = (1 + .4 * advice.pressure) * (1 - .45 * advice.aggression)
     best_gain, best = 0., None
     if not drawing and buttons.intersection({'chi', 'pon'}):
-        best_gain, best = _best_call(board, advice, buttons, offered, settings, caution)
+        best_gain, best = _best_call(board, advice, buttons, offered, settings, caution, planner=planner)
     if candidate:
         base = _position(candidate.route_shanten, candidate.route_ukeire, candidate.est_points)
         # A declaration must be compatible with the chosen discard. Compare
@@ -340,7 +353,7 @@ def _wait_for_win(board):
 
 
 def decide(board: BoardState, advice: RecommendationResult, buttons: set[str], settings: Settings,
-           offered: str = '', previous_call: Action | None = None) -> Action | None:
+           offered: str = '', previous_call: Action | None = None, *, planner=None) -> Action | None:
     """Only a positively detected game button can trigger a declaration."""
     if not valid_hand(board) or 'back' in buttons:
         return None
@@ -354,11 +367,9 @@ def decide(board: BoardState, advice: RecommendationResult, buttons: set[str], s
         return None
     candidate = getattr(advice, STRATEGIES[settings.strategy])
     if previous_call:
-        forbidden = forbidden_discards(previous_call)
-        legal = [c for c in advice.candidates if c.idx34 not in forbidden]
-        candidate = max(legal, key=lambda c: _rank_after_call(board, c, settings), default=None)
+        candidate, _ = _discard_after_call(advice, previous_call, settings)
     elif buttons.intersection({'kan', 'kita', 'riichi', 'chi', 'pon'}):
-        declaration = _declaration(board, advice, buttons, settings, offered, candidate)
+        declaration = _declaration(board, advice, buttons, settings, offered, candidate, planner=planner)
         if declaration:
             return declaration
     if buttons:

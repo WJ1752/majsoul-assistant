@@ -4,10 +4,16 @@ from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache
 import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
 import re
 import tarfile
+
+try:
+    from compression import zstd
+except ImportError:  # Python < 3.14, for replay tools using mjai
+    import zstandard as zstd
 
 import mahjong_engine as engine
 import risk_model as model
@@ -22,6 +28,12 @@ CODES.update({f'5{s}r': f'0{s}' for s in 'mps'})
 def require(condition, reason):
     if not condition:
         raise ValueError(reason)
+
+
+def decompress(blob):
+    """Throne frames may omit their decompressed byte length."""
+    with zstd.open(BytesIO(blob), 'rb') as stream:
+        return stream.read()
 
 
 def payments(events, index):
@@ -40,7 +52,7 @@ def payments(events, index):
     return amounts
 
 
-def samples(events):
+def samples(events, discard_hook=None):
     require(events[0]['type']=='start_game' and events[-1]['type']=='end_game', 'incomplete')
     active = ended = False
     rows = []
@@ -56,6 +68,10 @@ def samples(events):
             require(e['scores']==(scores if scores is not None else [25000]*4), 'score_transition')
             scores = list(e['scores'])
             hands = [[CODES[c] for c in h] for h in e['tehais']]
+            closed_quads = [[] for _ in range(4)]
+            called = [[] for _ in range(4)]
+            honba, sticks, wall = e.get('honba', 0), e.get('kyotaku', 0), 70
+            remaining = max(0, (2-'ESWN'.index(e['bakaze']))*4-e.get('kyoku', 1))
             rivers, melds, ready = [[] for _ in range(4)], [[] for _ in range(4)], [False]*4
             markers = [CODES[e['dora_marker']]]
             dealer, wind = e['oya'], WINDS['ESWN'.index(e['bakaze'])]
@@ -73,9 +89,11 @@ def samples(events):
             ended = True
         elif t=='tsumo':
             hands[a].append(CODES[e['pai']])
+            wall -= 1
         elif t=='reach_accepted':
             ready[a] = True
             scores[a] -= 1000
+            sticks += 1
         elif t=='reach':
             continue
         elif t=='dora':
@@ -93,8 +111,11 @@ def samples(events):
                 if t!='ankan':
                     source = e['target']
                     require(source!=a and rivers[source].pop()==CODES[e['pai']], 'call_target')
+                    called[source].append(CODES[e['pai']])
                     group.append(CODES[e['pai']])
                 melds[a].append(group)
+                if t=='ankan':
+                    closed_quads[a].append(group)
             require(engine.valid_meld(group),'meld')
         elif t=='dahai':
             c = CODES[e['pai']]
@@ -102,27 +123,37 @@ def samples(events):
             def relative(items):
                 return items[a:]+items[:a]
             board = engine.BoardState(hands[a], markers, relative(rivers), relative(melds), relative(ready),
-                                      seat_wind=WINDS[(a-dealer)%4], round_label=wind)
+                                      seat_wind=WINDS[(a-dealer)%4], round_label=wind,
+                                      called_discards=relative(called), wall_remaining=wall,
+                                      self_dealer=a==dealer, rounds_to_all_last=remaining,
+                                      honba=honba, riichi_sticks=sticks)
+            if discard_hook is not None:
+                board.scores = relative(scores)
+                board.concealed_kans = [engine.code_to_34(g[0]) for g in melds[a]
+                                        if len(g)==4 and g in closed_quads[a]]
+                rows.extend(discard_hook(board, c))
+                hands[a].remove(c)
+                rivers[a].append(c)
+                continue
             visible = engine.build_visible34(board)
             doras = list(map(engine.dora_indicator_to_dora34, markers))
             tile, red = engine.code_to_34(c), engine.is_aka5(c)
             labels = relative(payments(events,i))
             for p in (1,2,3):
-                danger,_ = engine._single_opponent_danger(tile,red,set(map(engine.code_to_34,board.rivers[p])),
+                danger,_ = engine._single_opponent_danger(tile,red,set(map(engine.code_to_34,board.river_history(p))),
                         board.riichi[p],len(board.rivers[p]),len(board.melds[p]),visible,doras)
                 points = engine.estimated_ron_value(board,p,tile,red,doras) if danger else 0
-                require(labels[p]==0 or tile not in map(engine.code_to_34,board.rivers[p]), 'furiten_ron')
+                require(labels[p]==0 or tile not in map(engine.code_to_34,board.river_history(p)), 'furiten_ron')
                 rows.append(model.features(board,p,tile,red,visible,doras,danger,points)+(labels[p],))
             hands[a].remove(c)
             rivers[a].append(c)
         else:
             raise ValueError('event')
-    require(not active and rows, 'unfinished')
+    require(not active and (rows or discard_hook is not None), 'unfinished')
     return rows
 
 
 def batches(paths, audit):
-    from compression import zstd
     seen = set()
     for path in sorted(paths):
         stats = Counter()
@@ -139,7 +170,7 @@ def batches(paths, audit):
                         continue
                     try:
                         data = archive.extractfile(m).read()
-                        raw = zstd.decompress(data)
+                        raw = decompress(data)
                     except zstd.ZstdError:
                         stats['zstd']+=1
                         continue
@@ -164,13 +195,12 @@ def batches(paths, audit):
 
 def process(job):
     import numpy as np
-    from compression import zstd
     number, (name,batch) = job
     stats = Counter()
     parts = {'train':[], 'valid':[], 'test':[]}
     for split,data in batch:
         try:
-            rows = samples(list(map(json.loads,zstd.decompress(data).splitlines())))
+            rows = samples(list(map(json.loads,decompress(data).splitlines())))
         except (ValueError, KeyError, StopIteration, IndexError) as exc:
             stats['reject_'+(str(exc) or type(exc).__name__)]+=1
             continue

@@ -1,6 +1,7 @@
 """Offline decisions and session replays. No live game or mouse events."""
 import os
 import json
+from copy import deepcopy
 from pathlib import Path
 import tempfile
 import unittest
@@ -10,6 +11,7 @@ os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 import numpy as np
 
 from action_recognizer import Hit, center, discard_box
+from adaptive import Planner
 from autoplay import Action, Settings, STRATEGIES, decide, forbidden_discards, offered_tile, valid_hand
 from autoplay_session import AutoplaySession
 from board_recognizer import DetectedBox, RecognitionResult
@@ -84,6 +86,14 @@ class Decisions(unittest.TestCase):
         self.assertEqual(choose(board, 'ron'), Action('ron'))
         self.assertIsNone(decide(board, recommend_discards(board), {'ron'}, Settings(), offered='8p'))
 
+    def test_called_discard_still_blocks_ron_on_another_wait(self):
+        board = make_board(TENPAI, offered='4s')
+        board.melds[1] = [['1s', '2s', '3s']]
+        board.called_discards[0] = ['1s']
+        self.assertIsNone(choose(board, 'ron'))
+        self.assertFalse(board.rivers[0])
+        self.assertEqual(recommend_discards(board).visible34[code_to_34('1s')], 1)
+
     def test_open_hand_seven_pairs_and_orphans_win(self):
         for board in (make_board('1p 2p 3p 4s 5s 6s 2s 3s 5z 5z', players=3,
                                  groups=['7z 7z 7z'], offered='1s'),
@@ -130,6 +140,34 @@ class Decisions(unittest.TestCase):
                 call = choose(before, 'chi', 'skip', settings=settings)
                 self.assertEqual(call.kind, 'chi')
                 self.assertEqual(choose(after, settings=settings, previous=call), Action('discard', '1p'))
+
+    def test_call_uses_planned_discard_without_advancing_live_state(self):
+        # This test policy prefers a discard that breaks tenpai, erasing the gain from calling.
+        planner = Planner(policies={4: [[1, .5, -3., 3.]]})
+        for codes, offered, kind in [(PON, '5z', 'pon'), (CHI, '4m', 'chi')]:
+            with self.subTest(kind=kind):
+                board = make_board(codes, offered=offered)
+                advice = recommend_discards(board)
+                planner.apply(board, advice, -1)
+                args = (board, advice, {kind, 'skip'}, Settings(), offered)
+                self.assertEqual(decide(*args).kind, kind)
+                before = deepcopy((board, advice, vars(planner)))
+                with patch('adaptive.forecast') as forecast:
+                    self.assertEqual(decide(*args, planner=planner), Action('skip'))
+                    forecast.assert_not_called()
+                self.assertEqual((board, advice, vars(planner)), before)
+
+    def test_hypothetical_call_does_not_start_live_riichi_tracking(self):
+        board = make_board(PON, offered='5z')
+        board.riichi[1] = True
+        planner = Planner(policies={4: [1.]})
+        advice = recommend_discards(board)
+        planner.apply(board, advice, -1)
+        self.assertFalse(planner.riichi_start)
+        call = decide(board, advice, {'pon', 'skip'}, Settings(calls='有就吃碰'), '5z', planner=planner)
+        self.assertEqual(call.kind, 'pon')
+        self.assertFalse(planner.riichi_start)
+        self.assertFalse(planner.policy_applied)
 
     def test_kan_closed_open_and_added(self):
         self.assertEqual(choose(make_board(KAN), 'kan').consume, ('1m',) * 4)
@@ -515,6 +553,33 @@ class Replay(unittest.TestCase):
         self.assertIsNone(self.session.pending)
         self.assertEqual(self.click.call_count, 3)
 
+    def test_chi_preview_and_confirmed_discard_share_static_policy(self):
+        hand = '2m 3m 8m 9m 1p 3p 6p 6p 1s 2s 7s'
+        before = make_board(hand + ' 7p 8p', offered='9p')
+        after = make_board(hand, groups=['7p 8p 9p'])
+        after.called_discards[3] = ['9p']
+        planner = self.session.planner
+        # Penalize terminals so the discard changes from 9m to 8m.
+        planner.policies[4] = [[10, .5, -1., 1.]]
+        self.show(before, 'chi', 'skip')
+        with patch.object(planner, 'preview_discards', wraps=planner.preview_discards) as preview:
+            self.tick()
+            preview.assert_called_once()
+            simulated = preview.call_args.args[0]
+        self.assertEqual(simulated.rivers, after.rivers)
+        self.assertEqual(simulated.called_discards, after.called_discards)
+        self.assertEqual(before.rivers[3], ['9p'])
+        self.assertFalse(planner.policy_applied)
+        call = self.session.decision
+        self.assertEqual(call.kind, 'chi')
+        self.assertEqual(choose(after, previous=call), Action('discard', '9m'))
+        self.show(after)
+        with patch('adaptive.Random') as rng:
+            self.tick()
+            rng.assert_not_called()
+        self.assertTrue(planner.policy_applied)
+        self.assertEqual(self.session.decision, Action('discard', '8m'))
+
     def test_pon_and_unconfirmed_meld(self):
         self.show(make_board(PON, offered='5z'), 'pon', 'skip')
         self.tick()
@@ -888,6 +953,8 @@ class Replay(unittest.TestCase):
 
     def test_sustained_absence_resets_round_and_preserves_weights(self):
         from adaptive import Match
+        planner = self.session.planner
+        planner.policies[4] = [1.]
         self.session.planner.match = Match((25000,) * 4, 1)
         self.session.planner.weights = (1.,) * 6
         self.show(make_board(TENPAI, offered='1s'), 'ron')
@@ -903,3 +970,5 @@ class Replay(unittest.TestCase):
         self.show(make_board(READY))
         self.tick()
         self.assertEqual(self.session.round.number, 2)
+        self.assertIs(self.session.planner, planner)
+        self.assertTrue(planner.policy_applied)

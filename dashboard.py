@@ -283,6 +283,12 @@ class Dashboard:
         mode_box = ttk.Combobox(top, textvariable=self.mode_var, values=('托管', '推荐', '覆盖'), state='readonly', width=8)
         mode_box.pack(side='right', padx=8)
         mode_box.bind('<<ComboboxSelected>>', self._mode_changed)
+        self.shape4_var = tk.BooleanVar(master=w, value=False)
+        self.shape4 = tk.Checkbutton(top, text='四麻新版排序', variable=self.shape4_var,
+                                     command=self.app._autoplay_setting_changed,
+                                     bg=BG, fg=TEXT, activebackground=BG, activeforeground=GREEN,
+                                     selectcolor=PANEL, font=('Microsoft YaHei UI', 9), cursor='hand2')
+        self.shape4.pack(side='right', padx=4)
         self.status = label(row(BG, 0), '', GREEN, 10, True)
 
         style = row(PANEL, 3)

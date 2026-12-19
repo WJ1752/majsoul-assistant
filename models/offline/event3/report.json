@@ -1,0 +1,68 @@
+{
+  "model_sha256": "f0a12d48a5bc4ce9278d58e738965e4b6e6b8cacb01c4d277534ff43e66372f1",
+  "base": "miai:A",
+  "parent_sha256": null,
+  "sources": [
+    {
+      "schedule": {
+        "players": 3,
+        "candidate": "miai:A",
+        "rivals": [
+          "miai:B",
+          "miai:A"
+        ],
+        "start": 1200000,
+        "count": 54,
+        "explore": true,
+        "riichienv": "0.4.12",
+        "files": {
+          "build-next/external/mikiri/riichi-3p-2612.safetensors": "a5e36dd77e476705a3f0f54f508a3d48d8472cf13945b261e148e90afb12ac24",
+          "build-next/external/mikiri/native/Mikiri-2612-win-x64/libmikiri_c.dll": "05fbaa7621ad20c2f4413835cef278db6d99e83e970a221d30c8d3fa6fce783e",
+          "build-next/external/mikiri/native/Mikiri-2612-win-x64/mikiri.json": "7ddfeddcaea83c9843156706a66daade9a5738d6dc29e87ae626b3480c0a3871"
+        },
+        "features": [
+          "shanten",
+          "outs",
+          "second",
+          "points",
+          "safe",
+          "loss",
+          "furiten",
+          "dora",
+          "ready_loss",
+          "lead_loss",
+          "chase_points",
+          "late_outs",
+          "dealer_points",
+          "tenpai_loss",
+          "late_safe",
+          "danger_max"
+        ]
+      },
+      "records_sha256": "1572067a3d5b231d2b2563d4f035b916fda878650d2bcd594d4a339ed1f1e306"
+    }
+  ],
+  "games": 54,
+  "decisions": 4703,
+  "different_payments": 21,
+  "changes": 154,
+  "ridge": 4.703,
+  "correction": [
+    -0.018698700750004387,
+    -0.07087968391343463,
+    -0.0119061326641961,
+    0.04224451658113839,
+    0.0018347011257821846,
+    0.02036358458522887,
+    0.0,
+    -0.03193353872249281,
+    0.06067157832870374,
+    -0.021383289023045836,
+    -0.05829456756455295,
+    0.03952928941207644,
+    -0.12585478613620424,
+    0.12276435445281893,
+    -0.04571730344303552,
+    -0.07077658737580633
+  ]
+}

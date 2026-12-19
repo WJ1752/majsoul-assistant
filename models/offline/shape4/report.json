@@ -1,0 +1,141 @@
+{
+  "caches": {
+    "year21": {
+      "archives": {
+        "2021-32.tar": {
+          "sha256": "1e1c43aec15cf2cd178bd8b9a853ceb8fe2bcf7cd580fceba0c422cdeefe67a3",
+          "bytes": 33554432,
+          "counts": {
+            "read": 4693,
+            "truncated_end": 1
+          }
+        }
+      },
+      "stride": 10,
+      "counts": {
+        "games": 4689,
+        "turns": 225332,
+        "reject_score_transition": 3,
+        "reject_missing_result": 1
+      }
+    },
+    "year22": {
+      "archives": {
+        "2022-128.tar": {
+          "sha256": "0e79168862d7c153a27063e3b4f7f944d08b5d349ecc8051b2b17242501ca15e",
+          "bytes": 134217728,
+          "counts": {
+            "read": 18636
+          }
+        }
+      },
+      "stride": 20,
+      "counts": {
+        "games": 18599,
+        "turns": 450620,
+        "reject_score_transition": 34,
+        "reject_missing_result": 3
+      }
+    },
+    "year23": {
+      "archives": {
+        "2023-128.tar": {
+          "sha256": "3119ff17cbe02e1190748b37ccd04287a6a56b690a1bdde5d9cfeb1ed2250c83",
+          "bytes": 134217728,
+          "counts": {
+            "read": 18670,
+            "truncated_end": 1
+          }
+        }
+      },
+      "stride": 18,
+      "counts": {
+        "games": 18642,
+        "turns": 499160,
+        "reject_missing_result": 2,
+        "reject_score_transition": 26
+      }
+    }
+  },
+  "games": {
+    "train": 33635,
+    "valid": 8295
+  },
+  "turns": {
+    "train": 952362,
+    "valid": 222750
+  },
+  "game_keys_sha256": "d91f2b75faf819a9418f0e14876e5c2c9c1dba96e1f03166fa39b90584182354",
+  "model_sha256": "5fc33647545b1d88bc9d898a27b3dcc66b530bca95f77237e8d288dc5ab811bd",
+  "trees": 445,
+  "parameters": {
+    "objective": "lambdarank",
+    "metric": "ndcg",
+    "ndcg_eval_at": [
+      1
+    ],
+    "learning_rate": 0.055,
+    "num_leaves": 63,
+    "min_data_in_leaf": 150,
+    "max_bin": 127,
+    "lambda_l2": 1.0,
+    "feature_fraction": 0.88,
+    "lambdarank_truncation_level": 5,
+    "force_col_wise": true,
+    "seed": 2641,
+    "num_threads": 8,
+    "verbosity": -1
+  },
+  "source": "throne-shape",
+  "players": 4,
+  "validation": {
+    "top1": 0.6741952861952862,
+    "top3": 0.938635241301908,
+    "mrr": 0.8074399120520334,
+    "turns": 222750
+  },
+  "blends": {
+    "0.0": {
+      "top1": 0.6741952861952862,
+      "top3": 0.938635241301908,
+      "mrr": 0.8074399120520334,
+      "turns": 222750
+    },
+    "0.002": {
+      "top1": 0.6737732884399551,
+      "top3": 0.9384421997755331,
+      "mrr": 0.8071821830868969,
+      "turns": 222750
+    },
+    "0.005": {
+      "top1": 0.6736700336700336,
+      "top3": 0.9381728395061728,
+      "mrr": 0.8070345651106594,
+      "turns": 222750
+    },
+    "0.01": {
+      "top1": 0.6727272727272727,
+      "top3": 0.937625140291807,
+      "mrr": 0.8063487291359345,
+      "turns": 222750
+    },
+    "0.02": {
+      "top1": 0.6696341189674523,
+      "top3": 0.9362199775533109,
+      "mrr": 0.8042134308888518,
+      "turns": 222750
+    },
+    "0.04": {
+      "top1": 0.6622626262626262,
+      "top3": 0.93265544332211,
+      "mrr": 0.7991702697103371,
+      "turns": 222750
+    }
+  },
+  "validation_balanced": {
+    "top1": 0.5059349046015713,
+    "top3": 0.8514927048260381,
+    "mrr": 0.689666304427584,
+    "turns": 222750
+  }
+}

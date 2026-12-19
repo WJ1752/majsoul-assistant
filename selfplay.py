@@ -93,6 +93,8 @@ def board_view(o, kita, remaining):
     order = [(actor+i)%n for i in range(n)]
     groups = o.melds
     rivers = uncalled_rivers(o, n)
+    discards = o.discards
+    called = [[CODES[t] for t in discards[p] if t not in rivers[p]] for p in order]
     ready = o.riichi_declared
     return eng.BoardState([CODES[t] for t in o.hand], [CODES[t] for t in o.dora_indicators],
         [[CODES[t] for t in rivers[p]] for p in order] + [[] for _ in range(4-n)],
@@ -100,7 +102,8 @@ def board_view(o, kita, remaining):
         [ready[p] for p in order]+[False]*(4-n), player_count=n, kita=[kita[p] for p in order]+[0]*(4-n),
         scores=[o.scores[p] for p in order], self_dealer=actor==o.oya, seat_wind='东南西北'[(actor-o.oya)%n],
         round_label='东南西北'[o.round_wind]+str(o.kyoku_index%n+1)+'局', wall_remaining=remaining,
-        concealed_kans=[m.tiles[0]//4 for m in groups[actor] if not m.opened])
+        concealed_kans=[m.tiles[0]//4 for m in groups[actor] if not m.opened],
+        called_discards=called+[[] for _ in range(4-n)], honba=o.honba, riichi_sticks=o.riichi_sticks)
 
 
 def consequences(env, actor, action, n):
@@ -145,23 +148,69 @@ def examples(env, actor, b, advice, legal, chosen, turn):
                          c.eff_score, c.danger, r.exposure, r.ron_points, c.deal_in_points, outcome[p])
 
 
-def _play(job, duel_stats):
+def half_seat(n, seed):
+    return seed % n
+
+
+def half_aggression(n, seed, seat):
+    return (-6, 0, 6, 10)[(seed//n + seat - half_seat(n, seed)) % 4]
+
+
+def start_half(n, seed):
+    """RiichiEnv initializes the round index from oya. Rotate agents, not oya."""
+    env = RiichiEnv(game_mode=f'{n}p-red-half', seed=seed, rule=GameRule.default_mjsoul(),
+                    validate_actions=True)
+    obs = env.reset(seed=seed, oya=0)
+    opening = next(e for e in env.mjai_log if e['type'] == 'start_kyoku')
+    if (opening['bakaze'], opening['kyoku'], opening['oya'], opening['honba']) != ('E', 1, 0, 0):
+        raise ValueError(f'Invalid opening hand for seed {seed}')
+    return env, obs
+
+
+def _play(job, duel_stats, *, policy=None, collect=None, opponent=None, sessions=None,
+          training_hook=None):
     n, seed, out = job[:3]
     candidate_seat = job[3] if len(job) > 3 else None
     duel_seat = job[4] if len(job) > 4 else candidate_seat
-    env = RiichiEnv(game_mode=f'{n}p-red-single', seed=seed, rule=GameRule.default_mjsoul(), validate_actions=True)
-    obs = env.reset(seed=seed, oya=seed%n)
-    planners = [Planner(aggression=(-6,0,6,10)[(seed//n+p)%4]) for p in range(n)]
+    if sessions is not None:
+        if policy is None or not set(sessions).issubset(range(n)):
+            raise ValueError('External seats require a half game and valid seat numbers')
+    if policy is not None:
+        env, obs = start_half(n, seed)
+    else:
+        env = RiichiEnv(game_mode=f'{n}p-red-single', seed=seed, rule=GameRule.default_mjsoul(),
+                        validate_actions=True)
+        obs = env.reset(seed=seed, oya=seed%n)
+    planners = []
+    for p in range(n):
+        active = policy if p == candidate_seat else opponent
+        aggression = half_aggression(n, seed, p) if policy is not None else (-6,0,6,10)[(seed//n+p)%4]
+        planners.append(Planner(aggression=aggression, policies={n:active} if active else None))
+    hand_key = None
     pending = ['']*n
     previous = [None]*n
     rows = []
     stats = Counter()
     trace = []
-    for turn in range(240):
+    for turn in range(12000 if policy is not None else 240):
         if env.done():
             break
         actions = {}
         for p,o in obs.items():
+            if sessions and p in sessions:
+                # Send the full personal stream, even when there is just one legal action.
+                actions[p] = sessions[p].act(o)
+                if training_hook is not None:
+                    training_hook(env, p, sessions[p])
+                stats[f'session_seat_{p}'] += 1
+                continue
+            key = o.round_wind, o.kyoku_index, o.honba
+            if key != hand_key:
+                if hand_key is not None:
+                    for planner in planners:
+                        planner.reset_round()
+                    pending, previous = ['']*n, [None]*n
+                hand_key = key
             aa = o.legal_actions()
             win = next((a for a in aa if a.action_type in (T.RON,T.TSUMO)),None)
             if win or len(aa)==1:
@@ -175,15 +224,22 @@ def _play(job, duel_stats):
                 pending[p] = ''
                 continue
             b = board_view(o, list(map(len,env.kita_tiles)), max(0,len(env.wall)-14))
+            if policy is not None:
+                b.rounds_to_all_last = max(0, (2-o.round_wind)*n-1-o.kyoku_index%n)
             token = _DUEL_CANDIDATE.set(candidate_seat == p)
             try:
                 planner = planners[p]
                 planner.observe(b)
                 advice = eng.recommend_discards(b)
                 planner.apply(b,advice,-1)  # identical static policy, no clock-dependent sampling
+                if collect is not None and len(legal) > 1 and not b.riichi[0]:
+                    collect(env, p, b, advice, legal)
+                if planner.policy_applied and len(legal) > 1:
+                    stats['policy_turns' if p == candidate_seat else 'opponent_turns'] += 1
+                    stats[f'policy_seat_{p}'] += 1
                 prompts = {BUTTONS[a.action_type] for a in aa if a.action_type in BUTTONS}
                 offered = CODES[o.last_discard] if not legal and o.last_discard is not None else ''
-                d = decide(b,advice,prompts,Settings(),offered,previous[p])
+                d = decide(b,advice,prompts,Settings(),offered,previous[p],planner=planner)
             finally:
                 _DUEL_CANDIDATE.reset(token)
             previous[p] = None
@@ -226,6 +282,16 @@ def _play(job, duel_stats):
             np.savez_compressed(stream,rows=data,stats=json.dumps(stats))
         path.with_suffix('.tmp').replace(path)
     stats['final_scores'] = env.scores()
+    if policy is not None:
+        stats['ranks'] = env.ranks()
+        stats['hands'] = sum(e.get('type') == 'start_kyoku' for e in env.mjai_log)
+        if sessions:
+            events = env.mjai_log
+            stats['losses'] = [dealin_summary(events, p) for p in range(n)]
+            stats['wins'] = [sum(e.get('type') == 'hora' and e['actor'] == p for e in events)
+                             for p in range(n)]
+            if training_hook is not None:
+                stats['starts'] = [e['scores'] for e in events if e['type'] == 'start_kyoku']
     stats['duel_trace'] = trace
     if duel_seat is not None:
         horas = [event for event in env.mjai_log if event.get('type') == 'hora']

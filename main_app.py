@@ -18,8 +18,9 @@ from overlay import ScoreOverlay
 from autoplay import Settings
 from autoplay_session import AutoplaySession
 from adaptive import Planner
+from discard_policy import load_policy
 from dashboard import Dashboard, PANEL, TEXT
-from board_recognizer import BoardRecognizer
+from board_recognizer import BoardRecognizer, resource_path
 from screen_capture import GameTarget, StopHotkey, capture_rect, list_candidate_windows, stop_key_down
 
 
@@ -82,7 +83,12 @@ class MajsoulAdvisorApp:
             settings = Settings(preview=self.preview_var.get(), coverage=self.coverage_var.get())
             if settings.coverage and not self.overlay:
                 self.overlay = ScoreOverlay()
-            planner = Planner(weights=self.dashboard.prefs.weights, aggression=self._aggression)
+            paths = {n: os.getenv(f'MAJSOUL_POLICY_{n}') for n in (3, 4)}
+            if self.dashboard.shape4_var.get():
+                paths[4] = resource_path('models/offline/shape4/discard4.json')
+            policies = {n: load_policy(path, n) for n, path in paths.items() if path}
+            planner = Planner(weights=self.dashboard.prefs.weights, aggression=self._aggression,
+                              policies=policies)
             session = AutoplaySession(self.recognizer, settings, planner=planner)
             self._stop_hotkey = StopHotkey()
         except Exception as exc:
@@ -105,7 +111,7 @@ class MajsoulAdvisorApp:
         self.dashboard.stopped(message)
 
     def _autoplay_setting_changed(self):
-        self._stop_autoplay('已切换模式，请重新开启')
+        self._stop_autoplay('已切换设置，请重新开启')
         self.dashboard.refresh()
 
     def _set_aggression(self, value):

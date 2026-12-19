@@ -165,7 +165,7 @@ class AutoplaySession:
         if self.planner.players:
             self.prior_round = (self.planner.players, self.planner.seat_wind, self.planner.round_label,
                                 self.planner.match.remaining, monotonic())
-        self.planner = Planner(weights=self.planner.weights, aggression=self.planner.aggression)
+        self.planner.reset_round()
 
     def _carry_round(self, board):
         # Carry only the schedule, never scores. A dealer repeat leaves the
@@ -492,7 +492,9 @@ class AutoplaySession:
             # validation, plus another 0.3 seconds for a full retry scan.
             immediate = bool({'tsumo', 'ron'} & buttons) or board.riichi[0] or advice.current_shanten < 0
             budget = 0 if immediate else 1.9 if retry or self.discard_attempt else 2.2
-            self.planner.apply(effective, advice, start + budget)
+            # Match the static preview when choosing the mandatory discard after chi/pon.
+            after_call = drawing and self.pending and self.pending.action.kind in ('chi', 'pon')
+            self.planner.apply(effective, advice, -1 if after_call else start + budget)
         self.analysis = (frames[-1], rec, advice, (monotonic() - start) * 1000)
 
         previous = None
@@ -524,7 +526,7 @@ class AutoplaySession:
         if self.replacement_hand and advice.current_shanten < 0 and 'tsumo' not in buttons:
             return '等待补牌自摸提示'
         offered = offered_tile(board, buttons, self.planner.last_discard_seat)
-        action = decide(effective, advice, buttons, self.settings, offered, previous)
+        action = decide(effective, advice, buttons, self.settings, offered, previous, planner=self.planner)
         self.decision = action
         if not action:
             return '等待可确认的操作'

@@ -1,6 +1,8 @@
 """Wall-limited self-draw search and local preference learning."""
 from __future__ import annotations
 
+from collections import Counter
+from copy import copy
 from dataclasses import dataclass
 import math
 import json
@@ -10,7 +12,7 @@ from random import Random
 from functools import lru_cache
 from time import monotonic
 
-from mahjong_engine import calc_shanten, code_to_34, is_agari, winning_tiles
+from mahjong_engine import calc_shanten, code_to_34, is_agari, recommend_discards, winning_tiles
 from hand_rules import Rules
 
 
@@ -179,6 +181,8 @@ def forecast(board, advice, deadline, samples=32):
     for c in advice.candidates:
         c.forecast = 0.
         c.tenpai_samples = c.complete_samples = c.completion_turns = 0
+    if deadline < 0:
+        return 0
     pool = [t for t, n in enumerate(advice.visible34) if board.player_count != 3 or not 1 <= t <= 7
             for _ in range(4 - n)]
     players = board.player_count
@@ -307,10 +311,17 @@ def forecast(board, advice, deadline, samples=32):
 
 
 class Planner:
-    def __init__(self, match=Match(), weights=(0.,)*6, aggression=0):
-        self.match = match
+    def __init__(self, match=Match(), weights=(0.,)*6, aggression=0, *, policies=None):
+        self.policies = policies if policies is not None else {}
         self.weights = weights
         self.aggression = checked_aggression(aggression)
+        self.reset_round()
+        self.match = match
+
+    def reset_round(self):
+        """Clear observations for a new hand, including a dealer repeat."""
+        self.match = Match()
+        self.policy_applied = False
         self.threat = 0.
         self.last = None
         self.round_label = ''
@@ -323,21 +334,18 @@ class Planner:
     def observe(self, board):
         if ((self.players and self.players != board.player_count) or
                 (board.round_label and self.round_label and self.round_label != board.round_label)):
-            self.match = Match()
-            self.threat = 0.
-            self.last = None
-            self.riichi_start.clear()
-            self.seat_wind = ''
-            self.last_discard_seat = None
-            self.round_label = ''
+            self.reset_round()
         self.seat_wind = board.seat_wind or self.seat_wind
         self.players = board.player_count
         self.round_label = board.round_label or self.round_label
         self.match = self.match.with_board_context(board)
-        signature = (tuple(map(tuple, board.rivers)), tuple(board.riichi), tuple(map(len, board.melds)))
-        # Only infer passed tiles from a continuous sequence of river prefixes.
-        # A shortened river (call or occlusion) invalidates that evidence.
-        rivers = signature[0]
+        # Only visible river ends have a known order. Called tiles remain in
+        # the history for safety, where counts distinguish repeated discards.
+        rivers = tuple(map(tuple, board.rivers))
+        history = None
+        if any(board.riichi[1:]):
+            history = Counter((p, c) for p in range(board.player_count) for c in board.river_history(p))
+        signature = (rivers, tuple(board.riichi), tuple(map(len, board.melds)), history)
         continuous = self.last and all(new[:len(old)] == old for old, new in zip(self.last[0], rivers))
         hand = tuple(board.hand)
         if not continuous or self.last_hand != hand or self.last[2] != signature[2]:
@@ -348,32 +356,50 @@ class Planner:
             self.last_discard_seat = added[0] if len(added) == 1 and added[0] else None
         self.last_hand = hand
         board.post_riichi_safe = [[], [], [], []]
+        # A river may shrink after a call. Missing discards without a
+        # corresponding history entry still invalidate the safety evidence.
+        history_continuous = (self.last and self.last[3] is not None and history is not None
+                              and self.last[3] <= history and (continuous or any(board.called_discards)))
         for p in range(1, board.player_count):
             if not board.riichi[p]:
                 self.riichi_start.pop(p, None)
                 continue
-            if not continuous and p in self.riichi_start:
+            if not history_continuous and p in self.riichi_start:
                 self.riichi_start[p] = None
             if len(board.hand) % 3 != 2:
                 continue  # the latest discard may still be awaiting a response
-            baseline = self.riichi_start.setdefault(p, tuple(map(len, rivers)))
-            if baseline:
-                board.post_riichi_safe[p] = sorted({code_to_34(c) for i, river in enumerate(rivers)
-                                                    if i != p for c in river[baseline[i]:]})
+            baseline = self.riichi_start.setdefault(p, history)
+            if baseline is not None:
+                board.post_riichi_safe[p] = sorted({code_to_34(c) for i, c in history - baseline if i != p})
         if signature != self.last:
             self.last = signature
             danger = 1. if any(board.riichi[1:]) else min(.7, max(map(len, board.melds[1:])) * .22)
             self.threat = max(danger, self.threat * .7)
 
+    def preview_discards(self, board):
+        """Score a hypothetical meld on its own board without sampling or advancing live state."""
+        branch = copy(self)
+        # Snapshots and model trees are read-only. Only the per-seat map changes in place.
+        branch.riichi_start = self.riichi_start.copy()
+        branch.observe(board)
+        advice = recommend_discards(board)
+        branch._score(board, advice)
+        return advice
+
     def apply(self, board, advice, deadline):
+        self.policy_applied = False
         self.observe(board)
+        if advice.candidates:
+            forecast(board, advice, deadline)
+        self._score(board, advice)
+
+    def _score(self, board, advice):
         match = self.match
         pressure, label = match.pressure(board.player_count)
         advice.pressure = pressure
         advice.aggression = bias = self.aggression / MAX_AGGRESSION
         if not advice.candidates:
             return
-        n = forecast(board, advice, deadline)
         dealer_bonus = 1.12 if match.dealer is True else 1.0
         risk = self.threat * (.13 if match.dealer is True else .15) + pressure * (.32 if pressure > 0 else .12)
         risk = max(-advice.defense_weight, risk)
@@ -391,5 +417,12 @@ class Planner:
             defense = max(0., advice.defense_weight + risk) * c.danger + loss
             c.adaptive_score = round(score + bias * (.45 * defense + .20 * (value + progress)), 2)
         advice.adaptive_best = max(advice.candidates, key=lambda c: (c.adaptive_score, c.eff_score, -c.danger))
+        n = advice.forecast_samples
         search = f'{advice.forecast_depth}巡 · {n}组样本' if n else '静态评分'
         advice.plan = f'{label}  /  威胁 {self.threat:.0%}  /  {search}'
+        trees = self.policies.get(board.player_count)
+        if trees and len(board.hand) % 3 == 2 and advice.current_shanten >= 0:
+            from discard_policy import rerank
+            if rerank(board, advice, trees, players=board.player_count):
+                self.policy_applied = True
+                advice.plan += f' / {board.player_count}人候选模型'

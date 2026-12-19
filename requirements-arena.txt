@@ -1,0 +1,9 @@
+# CPython 3.12, Windows x64. Install the matching PyTorch CPU or CUDA wheel separately.
+numpy==2.4.6
+mahjong==2.3.0
+riichienv==0.4.12
+zstandard==0.26.0
+# Only its native extension is used. Install mjai==0.2.1 separately with --no-deps.
+onnxruntime==1.32.0
+safetensors==0.8.0
+greenlet==3.5.6
