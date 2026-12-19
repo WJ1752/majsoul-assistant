@@ -378,7 +378,109 @@
   "lower_bound_pass": true,
   "equal_seat_share": 0.25,
   "live_status": "pending",
-  "throne_replay": null,
+  "throne_replay": {
+    "completed": 256,
+    "requested": 256,
+    "errors": 0,
+    "metrics": {
+      "all": {
+        "count": 164783,
+        "hits1": 117940,
+        "hits3": 155516,
+        "top1": 0.7157291710916781,
+        "top3": 0.9437624026750332
+      },
+      "nonforced": {
+        "count": 156127,
+        "hits1": 109284,
+        "hits3": 146860,
+        "top1": 0.6999686152939594,
+        "top3": 0.9406444753309805
+      },
+      "discard": {
+        "count": 119920,
+        "hits1": 77047,
+        "hits3": 110811,
+        "top1": 0.6424866577718479,
+        "top3": 0.9240410273515677
+      },
+      "discard_action": {
+        "count": 119920,
+        "hits1": 76137,
+        "hits3": 110722,
+        "top1": 0.6348982655103402,
+        "top3": 0.9232988659106071
+      },
+      "reach_discard": {
+        "count": 817,
+        "hits1": 707,
+        "hits3": 815,
+        "top1": 0.8653610771113831,
+        "top3": 0.9975520195838433
+      },
+      "vs_riichi": {
+        "count": 21468,
+        "hits1": 14960,
+        "hits3": 20142,
+        "top1": 0.6968511272591764,
+        "top3": 0.9382336500838457
+      },
+      "all_last": {
+        "count": 12154,
+        "hits1": 7810,
+        "hits3": 11092,
+        "top1": 0.6425868026987,
+        "top3": 0.912621359223301
+      },
+      "reach": {
+        "count": 2023,
+        "hits1": 1765,
+        "hits3": 1979,
+        "top1": 0.8724666337123085,
+        "top3": 0.9782501235788433
+      },
+      "call": {
+        "count": 5364,
+        "hits1": 4096,
+        "hits3": 5356,
+        "top1": 0.7636092468307233,
+        "top3": 0.9985085756897838
+      },
+      "pass": {
+        "count": 26285,
+        "hits1": 24799,
+        "hits3": 26273,
+        "top1": 0.943465855050409,
+        "top3": 0.9995434658550504
+      },
+      "win": {
+        "count": 2290,
+        "hits1": 2276,
+        "hits3": 2290,
+        "top1": 0.993886462882096,
+        "top3": 1.0
+      }
+    },
+    "illegal": 0,
+    "sha256": "61291cd22521dfaaec86a2b6c03660f528c364e1b301a0a84cf686ab7c49848f",
+    "illegal_candidates": 0,
+    "hands": 2656,
+    "observations": 165628,
+    "ron": {
+      "compared_discards": 118794,
+      "different_discards": 42657,
+      "observed_ron": 1121,
+      "recorded_ron_offer": 1132,
+      "policy_ron_offer": 934,
+      "avoided_offer": 478,
+      "new_offer": 280,
+      "missed_observed_ron": 0,
+      "unclaimed_offer": 11
+    },
+    "changed_discards": 0,
+    "match_gains": 0,
+    "match_losses": 0
+  },
   "native_replay_check": {
     "completed": 16,
     "requested": 16,
@@ -482,7 +584,7 @@
     "match_gains": 0,
     "match_losses": 0
   },
-  "replay_complete": false,
+  "replay_complete": true,
   "ranked_fallbacks": 0,
   "residual_sha256": null
 }
