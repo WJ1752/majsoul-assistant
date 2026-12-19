@@ -4,4 +4,6 @@ __pycache__/
 *.exe
 dist/
 build/
+build-next/
+dist-next/
 *.spec

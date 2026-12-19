@@ -1,0 +1,88 @@
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+import table_context as tc
+from hand_rules import Rules
+from autoplay import counts
+from mahjong_engine import BoardState, _estimate_hand_value
+
+
+class TableContextTests(unittest.TestCase):
+    def test_rounds(self):
+        for players in (3, 4):
+            self.assertEqual(tc.rounds_left(players, 0, 0, players), 0)
+            self.assertEqual(tc.rounds_left(players, 1, 0, 1), 2 * players - 1)
+            self.assertEqual(tc.rounds_left(players, 1, 1, 1), players - 1)
+            self.assertEqual(tc.rounds_left(players, 1, 1, players), 0)
+            self.assertIsNone(tc.rounds_left(players, 0, 1, 1))
+            self.assertIsNone(tc.rounds_left(players, 1, 2, 1))
+            self.assertIsNone(tc.rounds_left(players, None, 0, 2))
+            self.assertIsNone(tc.rounds_left(players, 1, 0, players + 1))
+
+    @staticmethod
+    def table(red=(2,)):
+        bev = np.zeros((1280, 1280, 3), np.uint8)
+        for i, (x, y) in enumerate(((52, 216), (211, 216), (211, 60), (52, 60))):
+            if i != 1:
+                bev[530+y:550+y, 500+x:520+x] = (235, 10, 10) if i in red else 245
+        return bev
+
+    def test_single_dealer_required(self):
+        for red in [(), (0, 2), (0,), (3,)]:
+            center = tc._scoreboard(self.table(red))
+            self.assertEqual(tc._dealer_seat(center, (0, 2, 3)), red[0] if len(red) == 1 else None)
+            self.assertIsNone(tc._dealer_seat(center, (0, 1, 2, 3)))
+
+    def test_blank(self):
+        blank = np.zeros_like(self.table())
+        self.assertEqual(tc.compass_seats(blank), ())
+        self.assertEqual(tc.read_context(blank, blank, (0, 2, 3)), {})
+        self.assertIsNone(tc._read(blank[:, :, 0], 'digit'))
+
+    def test_anchor_tracks_cropped_capture(self):
+        for offset in (-13, 0, 9):
+            bev = np.zeros_like(self.table())
+            bev[652+offset:674+offset, 625:649] = (0, 200, 240)
+            self.assertEqual(tc._scoreboard(bev)[112, 120, 2], 240)
+
+    def test_scores_checked_against_riichi_sticks(self):
+        bev = self.table()
+        for sticks, valid in [(None, False), (0, False), (1, True), (2, False)]:
+            with (patch.object(tc, '_center_text', return_value=([0, 3], [5, 4])),
+                  patch.object(tc, '_format_and_sticks', return_value=(0, sticks)),
+                  patch.object(tc, '_score_digits', side_effect=[[3, 4, 0, 0, 0], [3, 5, 0, 0, 0], [3, 5, 0, 0, 0]]),
+                  patch.object(tc, '_read', side_effect=lambda a, *args: a)):
+                ctx = tc.read_context(bev, bev, (0, 2, 3))
+                self.assertEqual(ctx.get('scores'), [34000, 35000, 35000] if valid else None)
+                self.assertEqual(ctx['seat_wind'], '西')
+                self.assertFalse(ctx['self_dealer'])
+                self.assertEqual(ctx['rounds_to_all_last'], 0)
+
+    def test_one_ambiguous_digit_needs_visual_support_and_known_total(self):
+        cells = [[2, None, 0, 0, 0]] + [[2, 5, 0, 0, 0]] * 3
+        for support, sticks, expected in [(.68, 0, [25000]*4), (.5, 0, []), (.68, None, []), (.68, 1, [])]:
+            similarity = np.zeros(10)
+            similarity[5], similarity[6] = support, .7
+            with (patch.object(tc, '_score_digits', side_effect=cells),
+                  patch.object(tc, '_read', side_effect=lambda a, *args: a),
+                  patch.object(tc, '_similarities', return_value=similarity)):
+                self.assertEqual(tc._read_scores(None, range(4), sticks), expected)
+
+    def test_wind_yaku(self):
+        board = BoardState([], round_label='东1局', seat_wind='西')
+        def wind_score():
+            hand = counts(['1m', '2m', '3m', '4p', '5p', '6p', '7s', '8s', '9s', '1m'])
+            return Rules.from_board(board).score(tuple(hand), 0).points
+        board.melds[0] = [['2z'] * 3]
+        self.assertFalse(wind_score())
+        board.melds[0] = [['3z'] * 3]
+        self.assertTrue(wind_score())
+        board.melds[0] = [['1z'] * 3]
+        self.assertTrue(wind_score())
+        def value():
+            return _estimate_hand_value([1] * 10 + [0] * 24, board, 0, board.fixed_counts(), 2, 1)[0]
+        single = value()
+        board.self_dealer = True
+        self.assertEqual(value(), single + 1)

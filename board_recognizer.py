@@ -24,7 +24,8 @@ import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 from PIL import Image, ImageDraw
 
-from mahjong_engine import BoardState
+from table_context import compass_seats, read_context
+from mahjong_engine import BoardState, code_to_34, idx34_to_code, valid_meld
 
 
 def resource_path(rel_path: str) -> str:
@@ -51,7 +52,7 @@ BEV_TILE_H = TILE_H_M * BEV_PX_PER_M   # ~45.66 px
 # World anchors for hai_1..4 and babei_1..4 from scene_mj.prefab
 HAI_ANCHORS = [
     (0.0834, 0.1330),   # 0: self (bottom)
-    (-0.1240, 0.0884),  # 1: right (shimocha)
+    (-0.1240, 0.0937),  # 1: right (shimocha)
     (-0.0808, -0.1120), # 2: top (toimen)
     (0.1280, -0.0740),  # 3: left (kamicha)
 ]
@@ -432,9 +433,17 @@ class RecognitionResult:
     kita_boxes: List[List[DetectedBox]] = field(default_factory=lambda: [[], [], [], []])
     avg_confidence: float = 0.0
     notes: List[str] = field(default_factory=list)
+    seat_positions: Tuple[int, ...] = ()  # bottom, right, top, left indexed 0..3 in turn order
 
 
 class BoardRecognizer:
+    @staticmethod
+    def weak_theme_match(boxes: List[DetectedBox]) -> bool:
+        # A wrong theme can still recognize a partial hand, including 8 or 11
+        # tiles that look like a normal turn after calls.
+        return (len(boxes) < 4 or len(boxes) % 3 == 0
+                or sum(b.score for b in boxes) < len(boxes) * 0.80)
+
     def __init__(self, templates_path: Optional[str] = None):
         path = templates_path or resource_path(os.path.join('assets', 'templates.npz'))
         data = np.load(path, allow_pickle=False)
@@ -549,7 +558,7 @@ class BoardRecognizer:
     @staticmethod
     def _normalize_frames(frames: List[np.ndarray]) -> Tuple[List[np.ndarray], Tuple[int, int, float, float]]:
         """
-        Strip pure-black letterbox/pillarbox margins and downscale >1200p captures to ~1080p
+        Strip pure-black letterbox/pillarbox margins and downscale >1200p captures to 1010p
         for multi-resolution invariance and fast inference on 1440p/4K displays.
         Returns (normalized_frames, (crop_x0, crop_y0, scale_x, scale_y)).
         """
@@ -581,7 +590,8 @@ class BoardRecognizer:
         h_eff = _effective_height(cw, ch)
 
         if h_eff > 1200.0:
-            target_scale = 1080.0 / h_eff
+            # Preserve the reference hand spacing for low-contrast white dragons.
+            target_scale = 1010.0 / h_eff
             nw = max(320, int(round(cw * target_scale)))
             nh = max(240, int(round(ch * target_scale)))
             sx = nw / float(cw)
@@ -657,7 +667,7 @@ class BoardRecognizer:
 
         themes_to_try = ['default', 'cat'] if theme_pref == 'auto' else [theme_pref]
 
-        def _scan_at_scale(scale: float) -> Tuple[str, float, List[DetectedBox]]:
+        def _scan_at_scale(scale: float, *, dense=False) -> Tuple[str, float, List[DetectedBox]]:
             tile_h = base_tile_h * scale
             tile_w = base_tile_w * scale
             # Inner-face crop ratios matching slice_hand_tiles (x: 4..76 of 80, y: 15..125 of 129)
@@ -682,7 +692,7 @@ class BoardRecognizer:
                 max(0, min(roi_h - inner_h, y_base + dy))
                 for dy in range(-int(0.045 * h_eff), int(0.025 * h_eff) + 1, y_step)
             ))
-            step_x = max(3, int(round(inner_w * 0.07)))
+            step_x = 2 if dense else max(3, int(round(inner_w * 0.07)))
             x_start = max(0, int(round(0.02 * w)))
             x_end = min(w - inner_w, int(round(0.98 * w)) - inner_w)
             xs = list(range(x_start, x_end + 1, step_x))
@@ -696,10 +706,13 @@ class BoardRecognizer:
                 y_scores.sort(key=lambda z: -z[0])
                 top_ys = sorted(set(y for _, y in y_scores[:2]))
                 peak_y = y_scores[0][1]
+                # The bright bevel can place both peaks above the printed face.
+                # Always sample the projected face row too, even for a lifted tile.
+                nominal_y = max(0, min(roi_h - inner_h, y_base))
                 y_offsets_use = sorted(set(
                     y for y in y_offsets
                     if (y in top_ys) or abs(y - peak_y) <= y_step
-                ))
+                ) | {nominal_y})
             else:
                 y_offsets_use = y_offsets
 
@@ -710,6 +723,17 @@ class BoardRecognizer:
                 for x in xs
                 if br_grid[y, x]
             ]
+
+            # A single drawn or hovered tile can sit above the bright row of the
+            # other thirteen. Search extra heights only in columns with a raised face.
+            probe_top = max(0, y_base - round(0.035 * h_eff))
+            probe_bot = max(probe_top + 1, y_base - round(0.021 * h_eff))
+            probe = roi_latest[probe_top:probe_bot]
+            bright = np.all(probe > 155, axis=2).sum(axis=0, dtype=np.int32)
+            prefix = np.pad(bright, (1, 0)).cumsum()
+            raised_xs = [x for x in xs if prefix[x + inner_w] - prefix[x] > 0.28 * len(probe) * inner_w]
+            cand_coords.extend((x, y) for y in y_offsets if y not in y_offsets_use and y < y_base
+                               for x in raised_xs if br_grid[y, x])
 
             if not cand_coords:
                 return themes_to_try[0], -1e9, []
@@ -758,12 +782,12 @@ class BoardRecognizer:
             if not coarse_results:
                 return themes_to_try[0], -1e9, []
 
-            # If one theme clearly wins at coarse stage with >= 4 tiles, skip full-res work on the loser
+            # Do not prune a theme based on just a few coarse matches.
             if len(coarse_results) > 1:
                 coarse_results.sort(key=lambda r: -r[1])
                 t0_name, tot0, kept0 = coarse_results[0]
                 t1_name, tot1, kept1 = coarse_results[1]
-                if len(kept0) >= 4 and tot0 > tot1 + 0.10 * max(len(kept0), len(kept1)):
+                if len(kept0) >= 13 and tot0 > tot1 + 0.10 * max(len(kept0), len(kept1)):
                     coarse_results = [(t0_name, tot0, kept0)]
 
             sc_best_theme = themes_to_try[0]
@@ -888,8 +912,16 @@ class BoardRecognizer:
             return sc_best_theme, sc_best_total, sc_best_dets
 
         best_theme, best_total, best_detections = _scan_at_scale(1.0)
+        # A blank white dragon can fall between grid points after scaling.
+        # Retry impossible hand sizes with a narrower crop and then a finer grid.
+        if best_detections and len(best_detections) % 3 == 0:
+            for dense in (False, True):
+                t_alt, tot_alt, dets_alt = _scan_at_scale(0.97, dense=dense)
+                if len(dets_alt) == len(best_detections) + 1 and tot_alt > best_total:
+                    best_theme, best_total, best_detections = t_alt, tot_alt, dets_alt
+                    break
         mean_sc = (best_total / len(best_detections)) if best_detections else 0.0
-        if len(best_detections) < 4 or mean_sc < 0.62:
+        if len(best_detections) < 4 or mean_sc < 0.62 or (mean_sc < 0.72 and len(best_detections) < 13):
             for alt_scale in (0.93, 1.07, 0.86, 1.14):
                 t_alt, tot_alt, dets_alt = _scan_at_scale(alt_scale)
                 if tot_alt > best_total:
@@ -1520,6 +1552,64 @@ class BoardRecognizer:
 
         return tiles, riichi, boxes
 
+    @staticmethod
+    def _split_melds(strip: List[DetectedBox]) -> List[Tuple[List[str], List[DetectedBox]]]:
+        """Partition a player-local strip into whole calls, oldest (rightmost) first."""
+        bottoms = [b.box[3] for b in strip if not b.is_back]
+        if len(bottoms) < 2:
+            return []
+        baseline = float(np.median(bottoms))
+        # Only a concealed kan has backs. Sideways and off-row matches often
+        # come from the mat immediately above or beside the actual melds.
+        row = [b for b in strip if not b.is_back or
+               (not b.is_rotated and abs(b.box[3] - baseline) <= 12)]
+        row.sort(key=lambda b: b.box[0])
+
+        def decode(group):
+            faces = [b.label for b in group if not b.is_back]
+            if len(faces) == len(group):
+                return faces if valid_meld(faces) else None
+            # Two matching upright faces must be flanked by two backs. One
+            # stray back beside a partial pon is not evidence of a kan.
+            if (len(group) != 4 or not group[0].is_back or not group[-1].is_back
+                    or len(faces) != 2 or any(b.is_rotated for b in group)
+                    or code_to_34(faces[0]) != code_to_34(faces[1])):
+                return None
+            normal = idx34_to_code(code_to_34(faces[0]))
+            return [normal, *faces, normal]
+
+        # Adjacent sets need not have a gap. Require a complete partition of
+        # the faces so a prefix of a kan cannot be mistaken for a pon.
+        def partition(cluster):
+            solutions = {0: []}
+            for end in range(1, len(cluster) + 1):
+                for size in (4, 3):
+                    start = end - size
+                    if start not in solutions:
+                        continue
+                    group = cluster[start:end]
+                    codes = decode(group)
+                    if codes:
+                        solutions[end] = [(codes, group)] + solutions[start]
+                        break
+                if end not in solutions and cluster[end - 1].is_back and end - 1 in solutions:
+                    solutions[end] = solutions[end - 1]
+            return solutions.get(len(cluster), [])
+
+        result = []
+        end = len(row)
+        for i in range(end - 1, -1, -1):
+            # A featureless white dragon can match at either edge of the face.
+            # Allow that extra offset only for adjacent, aligned white dragons.
+            gap = 18
+            if (i and row[i].label == row[i-1].label == '5z'
+                    and abs(row[i].box[3] - row[i-1].box[3]) <= 14):
+                gap = 22
+            if i == 0 or row[i].box[0] - row[i - 1].box[2] > gap:
+                result.extend(partition(row[i:end]))
+                end = i
+        return result
+
     def _scan_meld_local(
         self,
         local_rgb: np.ndarray,
@@ -1670,35 +1760,16 @@ class BoardRecognizer:
             if not overlap:
                 kept.append(c)
 
-        # Sort left-to-right and cluster into meld groups
-        kept.sort(key=lambda c: c[4])
-        groups: List[List[Tuple[float, str, bool, bool, int, int, int, int]]] = []
-        for c in kept:
-            if not groups or (c[4] - groups[-1][-1][6]) > 18:
-                groups.append([c])
-            else:
-                groups[-1].append(c)
-
+        strip = [DetectedBox(lbl, sc, (x0, y0, x1, y1), is_bk, is_rot)
+                 for sc, lbl, is_bk, is_rot, x0, y0, x1, y1 in kept]
         meld_groups: List[List[str]] = []
         boxes: List[DetectedBox] = []
-        for grp in groups:
-            if len(grp) < 3:
-                continue  # Ignore stray isolated noise
-            backs = [g for g in grp if g[2]]
-            faces = [g for g in grp if not g[2]]
-            if not faces:
-                continue  # Never emit a meld group with zero face tiles
-            for sc, lbl, is_bk, is_rot, x0, y0, x1, y1 in grp:
-                bx0, by0, bx1, by1 = self._rotate_roi_box_back(x0, y0, x1, y1, bev_roi, k_ccw)
-                sbox = self._bev_box_to_screen(bx0, by0, bx1, by1, None, w, h)
-                boxes.append(DetectedBox(label=lbl, score=sc, box=sbox, is_back=is_bk, is_rotated=is_rot))
-
-            # Ankan (暗杠): 2 tile backs + 2 face-up tiles (or 1+ back + 2 identical faces) -> 4 copies
-            if (len(backs) >= 2) or (len(backs) >= 1 and len(faces) == 2 and faces[0][1] == faces[1][1]):
-                face_code = faces[0][1]
-                meld_groups.append([face_code] * 4)
-            else:
-                meld_groups.append([f[1] for f in faces])
+        for codes, group in self._split_melds(strip):
+            meld_groups.append(codes)
+            for tile in group:
+                bounds = self._rotate_roi_box_back(*tile.box, bev_roi, k_ccw)
+                sbox = self._bev_box_to_screen(*bounds, None, w, h)
+                boxes.append(DetectedBox(tile.label, tile.score, sbox, tile.is_back, tile.is_rotated))
 
         return meld_groups, boxes
 
@@ -1818,53 +1889,76 @@ class BoardRecognizer:
         return [r[3] for r in refined[:4]]
 
     @staticmethod
-    def _compass_left_is_empty(bev: np.ndarray) -> Tuple[bool, int]:
-        """Check whether the left player's center compass score display is empty (3P layout signal)."""
-        def _score_bright(y0: int, y1: int, x0: int, x1: int) -> int:
+    def _table_seats(bev, hand_boxes, dora_boxes, river_boxes, meld_boxes, mode_pref):
+        """Physical positions in turn order. Any opponent seat can be empty in 3P."""
+        four = (0, 1, 2, 3)
+        if mode_pref == '4p':
+            return four
+        compass = compass_seats(bev)
+        if compass and (len(compass) == 3 or mode_pref != '3p'):
+            if not any(b.label in SANMA_EXCLUDED_TILES and b.score >= .62 for b in hand_boxes):
+                return compass
+        if mode_pref != '3p':
+            groups = [hand_boxes, dora_boxes, *river_boxes, *meld_boxes]
+            if any(b.label in SANMA_EXCLUDED_TILES and b.score >= 0.62 for group in groups for b in group):
+                return four
+            if all(river_boxes[p] or meld_boxes[p] for p in (1, 2, 3)):
+                return four
+
+        # On the normalized table the score display sits below the BEV center.
+        # Isolate its yellow digits from the gray bezel and the turn indicator.
+        def digit_pixels(y0, y1, x0, x1):
+            p = bev[y0:y1, x0:x1]
+            return int(np.count_nonzero((p[:, :, 0] > 200) & (p[:, :, 1] > 170)))
+
+        digits = [digit_pixels(704, 731, 600, 680), digit_pixels(625, 698, 678, 705),
+                  digit_pixels(600, 625, 600, 680), digit_pixels(625, 698, 575, 602)]
+        # With the player in South the opposite seat can be vacant. Both
+        # side scores must be present even before the first discard.
+        if mode_pref == '3p' or not (river_boxes[2] or meld_boxes[2]):
+            side_min = min(digits[0], digits[1], digits[3])
+            if side_min >= 30 and digits[2] < 0.10 * side_min:
+                return (0, 1, 3)
+            if mode_pref == '3p' and all(river_boxes[p] or meld_boxes[p] for p in (1, 3)):
+                return (0, 1, 3)
+        empty = 1 if digits[1] < digits[3] else 3
+        weakest = min(digits[0], digits[2], digits[4 - empty])
+        # Interpolation can erase much of the thin score font. Require river
+        # evidence on all three occupied sides before accepting faint digits.
+        supported = all(len(river_boxes[i]) >= 2 for i in (0, 2, 4 - empty))
+        if weakest >= 55 or (supported and weakest >= 18 and digits[empty] == 0):
+            if digits[empty] < 0.15 * weakest:
+                if mode_pref != '3p' and (river_boxes[empty] or meld_boxes[empty]):
+                    return four
+                return (0, 2, 3) if empty == 1 else (0, 1, 2)
+            if mode_pref != '3p' and digits[empty] >= 55:
+                return four
+
+        # Fall back to the wider compass and wall checks for other layouts.
+        def score_pixels(y0, y1, x0, x1):
             p = bev[y0:y1, x0:x1]
             return int(((p.max(axis=2) > 145) & (p[:, :, 0] > 115)).sum())
 
-        b_cnt = _score_bright(675, 725, 580, 700)
-        r_cnt = _score_bright(580, 700, 675, 725)
-        t_cnt = _score_bright(555, 605, 580, 700)
-        l_cnt = _score_bright(580, 700, 555, 605)
-        med_other = float(np.median([b_cnt, r_cnt, t_cnt]))
-        compass_left_empty = (med_other >= 40.0) and (l_cnt < 0.18 * med_other)
-        return compass_left_empty, l_cnt
-
-    @classmethod
-    def _detect_player_count(
-        cls,
-        bev: np.ndarray,
-        hand_boxes: List[DetectedBox],
-        dora_boxes: List[DetectedBox],
-        river_boxes: List[List[DetectedBox]],
-        meld_boxes: List[List[DetectedBox]],
-        kita_boxes: List[List[DetectedBox]],
-    ) -> int:
-        """Auto-detect 3-player (三麻) vs 4-player (四麻) table layout from tiles and BEV geometry."""
-        # Hard 4P signal: any confident 2m..8m/0m tile anywhere on board
-        all_tiles = list(hand_boxes) + list(dora_boxes)
-        for bl in river_boxes + meld_boxes:
-            all_tiles.extend(bl)
-        if any(b.label in SANMA_EXCLUDED_TILES and b.score >= 0.62 for b in all_tiles):
-            return 4
-        if len(river_boxes[3]) > 0 or len(meld_boxes[3]) > 0:
-            return 4
-
-        compass_left_empty, l_cnt = cls._compass_left_is_empty(bev)
-
-        # Left vs Right standing hand wall in BEV
-        r_wall = bev[320:960, 1080:1240]
-        l_wall = bev[320:960, 40:200]
-        r_white = float(((r_wall[:, :, 0] > 175) & (r_wall[:, :, 1] > 175) & (r_wall[:, :, 2] > 175)).mean())
-        l_white = float(((l_wall[:, :, 0] > 175) & (l_wall[:, :, 1] > 175) & (l_wall[:, :, 2] > 175)).mean())
-        wall_left_empty = (r_white >= 0.008) and (l_white < 0.25 * r_white)
-
-        has_kita = any(b.score >= 0.60 for kb in kita_boxes for b in kb)
-        if (compass_left_empty and wall_left_empty) or (compass_left_empty and l_cnt <= 10) or (compass_left_empty and has_kita):
-            return 3
-        return 4
+        scores = [score_pixels(675, 725, 580, 700), score_pixels(580, 700, 675, 725),
+                  score_pixels(555, 605, 580, 700), score_pixels(580, 700, 555, 605)]
+        empty = 1 if scores[1] < scores[3] else 3
+        occupied = 4 - empty
+        reference = float(np.median([scores[0], scores[2], scores[occupied]]))
+        compass_empty = reference >= 40 and scores[empty] < 0.18 * reference and scores[occupied] >= 40
+        if mode_pref == '3p':
+            if not compass_empty:
+                # The compass may be covered. Prefer the side with a visible player.
+                sizes = [len(river_boxes[p]) + len(meld_boxes[p]) for p in four]
+                empty = 1 if sizes[3] > sizes[1] else 3
+        else:
+            if not compass_empty or river_boxes[empty] or meld_boxes[empty]:
+                return four
+            if scores[empty] > 10:
+                walls = {1: bev[320:960, 1080:1240], 3: bev[320:960, 40:200]}
+                white = {p: float(np.all(wall > 175, axis=2).mean()) for p, wall in walls.items()}
+                if white[occupied] < 0.008 or white[empty] >= 0.25 * white[occupied]:
+                    return four
+        return (0, 2, 3) if empty == 1 else (0, 1, 2)
 
     def recognize_frames(
         self,
@@ -1886,8 +1980,7 @@ class BoardRecognizer:
         # 1. Self hand + theme detection (use cached hint_theme when available, falling back to 'auto' if weak)
         if theme_pref == 'auto' and hint_theme in ('default', 'cat'):
             theme, hand_boxes = self._recognize_hand_and_theme(norm_frames, hint_theme)
-            mean_h = (sum(b.score for b in hand_boxes) / len(hand_boxes)) if hand_boxes else 0.0
-            if len(hand_boxes) < 4 or mean_h < 0.58:
+            if self.weak_theme_match(hand_boxes):
                 theme, hand_boxes = self._recognize_hand_and_theme(norm_frames, 'auto')
         else:
             theme, hand_boxes = self._recognize_hand_and_theme(norm_frames, theme_pref)
@@ -1983,58 +2076,29 @@ class BoardRecognizer:
             m_grps, b_list = fut.result()
             if p_idx == 0 and len(m_grps) > max_self_melds:
                 m_grps = m_grps[:max_self_melds]
-                b_list = b_list[:max_self_melds * 4]
+                b_list = b_list[:sum(map(len, m_grps))]
             melds.append(m_grps)
             meld_boxes.append(b_list)
 
-        # 4. Skip Kita scanning early when layout is guaranteed 4-player
-        skip_kita = (mode_pref == '4p')
-        if not skip_kita and mode_pref == 'auto':
-            all_tiles = list(hand_boxes) + list(dora_boxes)
-            for bl in river_boxes + meld_boxes:
-                all_tiles.extend(bl)
-            if (
-                any(b.label in SANMA_EXCLUDED_TILES and b.score >= 0.62 for b in all_tiles)
-                or len(river_boxes[3]) > 0
-                or len(meld_boxes[3]) > 0
-                or not self._compass_left_is_empty(bev)[0]
-            ):
-                skip_kita = True
-
+        # 4. Scan North at physical anchors, then compact all data and annotations
+        # into the engine's logical seats (self, next player, previous player, unused).
+        seats = self._table_seats(bev, hand_boxes, dora_boxes, river_boxes, meld_boxes, mode_pref)
+        player_count = len(seats)
         kita_boxes: List[List[DetectedBox]] = [[], [], [], []]
-        if not skip_kita:
-            kita_futs = {}
-            for p_idx in (0, 1, 2):
-                excl = river_boxes[p_idx] + meld_boxes[p_idx]
-                kita_futs[p_idx] = self._pool.submit(self._scan_kita_local, bev, p_idx, theme, w, h, excl)
-            for p_idx, fut in kita_futs.items():
-                kita_boxes[p_idx] = fut.result()
-            # Globally cap total Kita tiles across all players at <= 4
-            all_k = [(b.score, p_idx, idx, b) for p_idx in (0, 1, 2) for idx, b in enumerate(kita_boxes[p_idx])]
-            if len(all_k) > 4:
-                all_k.sort(key=lambda z: -z[0])
-                keep_set = {(z[1], z[2]) for z in all_k[:4]}
-                for p_idx in (0, 1, 2):
-                    kita_boxes[p_idx] = [b for idx, b in enumerate(kita_boxes[p_idx]) if (p_idx, idx) in keep_set]
-
-        # 5. Determine 3-player vs 4-player mode
-        if mode_pref == '3p':
-            player_count = 3
-        elif mode_pref == '4p':
-            player_count = 4
-        else:
-            player_count = self._detect_player_count(bev, hand_boxes, dora_boxes, river_boxes, meld_boxes, kita_boxes)
-
         if player_count == 3:
-            rivers[3] = []
-            riichi[3] = False
-            river_boxes[3] = []
-            melds[3] = []
-            meld_boxes[3] = []
-            kita_counts = [len(kb) for kb in kita_boxes]
-        else:
-            kita_boxes = [[], [], [], []]
-            kita_counts = [0, 0, 0, 0]
+            kita_futs = {p: self._pool.submit(self._scan_kita_local, bev, p, theme, w, h,
+                                               river_boxes[p] + meld_boxes[p]) for p in seats}
+            for p, fut in kita_futs.items():
+                kita_boxes[p] = fut.result()
+            all_k = sorted(((b.score, p, i) for p in seats for i, b in enumerate(kita_boxes[p])), reverse=True)
+            if len(all_k) > 4:
+                keep = {(p, i) for _, p, i in all_k[:4]}
+                for p in seats:
+                    kita_boxes[p] = [b for i, b in enumerate(kita_boxes[p]) if (p, i) in keep]
+            for data in (rivers, river_boxes, melds, meld_boxes, kita_boxes):
+                data[:] = [data[p] for p in seats] + [[]]
+            riichi = [riichi[p] for p in seats] + [False]
+        kita_counts = [len(kb) for kb in kita_boxes]
 
         # Remap all bounding boxes back to original capture coordinates
         hand_boxes = self._remap_boxes(hand_boxes, cx0, cy0, sx, sy, orig_w, orig_h)
@@ -2043,7 +2107,15 @@ class BoardRecognizer:
         meld_boxes = [self._remap_boxes(bl, cx0, cy0, sx, sy, orig_w, orig_h) for bl in meld_boxes]
         kita_boxes = [self._remap_boxes(bl, cx0, cy0, sx, sy, orig_w, orig_h) for bl in kita_boxes]
 
+        concealed_kans = []
+        offset = 0
+        for group in melds[0]:
+            boxes = meld_boxes[0][offset:offset + len(group)]
+            if len(group) == 4 and sum(b.is_back for b in boxes) == 2:
+                concealed_kans.append(code_to_34(group[0]))
+            offset += len(group)
         board = BoardState(
+            concealed_kans=concealed_kans,
             hand=[b.label for b in hand_boxes],
             dora_indicators=[b.label for b in dora_boxes],
             rivers=rivers,
@@ -2052,6 +2124,7 @@ class BoardRecognizer:
             theme=theme,
             player_count=player_count,
             kita=kita_counts,
+            **read_context(latest, bev, seats),
         )
 
         all_scores = [b.score for b in hand_boxes] + [b.score for b in dora_boxes]
@@ -2066,7 +2139,7 @@ class BoardRecognizer:
             if riichi[p]:
                 notes.append(f'{pnames[p]}已立直')
             for grp in melds[p]:
-                if len(grp) == 4 and len(set(grp)) == 1:
+                if len(grp) == 4 and len(set(map(code_to_34, grp))) == 1:
                     notes.append(f'{pnames[p]}副露/暗杠 {grp[0]}')
             if player_count == 3 and kita_counts[p] > 0:
                 notes.append(f'{pnames[p]}已拔北×{kita_counts[p]}')
@@ -2081,6 +2154,7 @@ class BoardRecognizer:
             kita_boxes=kita_boxes,
             avg_confidence=avg_conf,
             notes=notes,
+            seat_positions=seats,
         )
 
 

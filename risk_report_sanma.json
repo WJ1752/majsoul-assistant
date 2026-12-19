@@ -1,0 +1,44 @@
+{
+  "model_sha256": "bdde59b6b8a8ea8ead676e16f10edc545245cf2f1eb2f1f1a61e6c3cc7f47654",
+  "model": {
+    "rows": 100354,
+    "ron_events": 1685,
+    "prevalence": 0.016790561412599398,
+    "mean_probability": 0.017990544653154524,
+    "brier": 0.01495358296892746,
+    "logloss": 0.05694290284028743,
+    "auc": 0.9356153158179283,
+    "conditional_points_rmse": 3277.946131376719,
+    "expected_loss_rmse": 1174.966266118208,
+    "mean_actual_points": 8376.9736328125
+  },
+  "baseline": {
+    "rows": 100354,
+    "ron_events": 1685,
+    "prevalence": 0.016790561412599398,
+    "mean_probability": 0.02350371517241001,
+    "brier": 0.01547147985547781,
+    "logloss": 0.06833040714263916,
+    "auc": 0.9044910067539004,
+    "conditional_points_rmse": 3940.31396484375,
+    "expected_loss_rmse": 1192.9443359375,
+    "mean_actual_points": 8376.9736328125
+  },
+  "training": {
+    "fit_seed_folds": "0-6",
+    "early_stopping_seed_fold": 7,
+    "calibration_seed_fold": 8,
+    "final_holdout_seed_fold": 9,
+    "data_seeds": [
+      310000,
+      311800
+    ],
+    "feature_count": 32,
+    "tree_counts": [
+      143,
+      98
+    ],
+    "rows_all_folds": 1116830,
+    "sha256": "bdde59b6b8a8ea8ead676e16f10edc545245cf2f1eb2f1f1a61e6c3cc7f47654"
+  }
+}

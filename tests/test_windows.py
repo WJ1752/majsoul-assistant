@@ -1,0 +1,395 @@
+"""Verify foreground guards and Tk controls with input/capture mocked."""
+import sys
+from pathlib import Path
+import tempfile
+import logging
+import json
+import unittest
+from unittest.mock import Mock, call, patch
+
+if sys.platform == 'win32':
+    import main_app as app
+    from PIL import Image
+    from board_recognizer import RecognitionResult
+    from mahjong_engine import BoardState, recommend_discards
+    import screen_capture as capture
+
+
+@unittest.skipUnless(sys.platform == 'win32', 'Windows only')
+class MouseInput(unittest.TestCase):
+    rect = (-1100, 30, 960, 540)
+    point = (650, 400)
+
+    def setUp(self):
+        self.api = self.enterContext(patch.object(capture, 'win32api'))
+        self.gui = self.enterContext(patch.object(capture, 'win32gui'))
+        self.proc = self.enterContext(patch.object(capture, 'win32process'))
+        self.enterContext(patch.object(capture, 'get_client_screen_rect', return_value=self.rect))
+        self.enterContext(patch.object(capture.time, 'sleep'))
+        self.gui.GetForegroundWindow.return_value = 17
+        self.gui.WindowFromPoint.return_value = 23
+        self.gui.GetAncestor.return_value = 17
+        self.gui.GetWindowText.return_value = '雀魂 - Browser'
+        self.proc.GetWindowThreadProcessId.return_value = (1, 42)
+        self.api.GetAsyncKeyState.return_value = 0
+        self.api.GetCursorPos.side_effect = [(7, 12), (-450, 430), (-450, 430)]
+        self.target = capture.GameTarget(17, 42, True)
+
+    def send(self):
+        return self.target.click(self.point, self.rect, lambda: True)
+
+    def test_foreground_click_and_restore(self):
+        self.assertTrue(self.send())
+        self.assertEqual(self.api.SetCursorPos.call_args_list, [call((-450, 430)), call((7, 12))])
+        self.assertEqual(self.api.mouse_event.call_args_list, [
+            call(capture.win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0),
+            call(capture.win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)])
+
+    def test_hotkey_message_is_latched_and_released(self):
+        self.gui.PeekMessage.return_value = (1, (0, capture.win32con.WM_HOTKEY, 1, 0, 0, (0, 0)))
+        hotkey = capture.StopHotkey()
+        try:
+            self.assertTrue(hotkey.pressed.wait(1))
+        finally:
+            hotkey.close()
+        self.gui.UnregisterHotKey.assert_called_once_with(None, 1)
+
+    def test_wrong_target_or_window_size(self):
+        self.assertFalse(self.target.click((960, 400), self.rect, lambda: True))
+        self.assertFalse(self.target.click(self.point, (0, 0, 1920, 1080), lambda: True))
+        self.gui.GetForegroundWindow.return_value = 18
+        self.assertFalse(self.send())
+        self.gui.GetForegroundWindow.return_value = 17
+        self.gui.GetWindowText.return_value = 'Unrelated Tab'
+        self.assertFalse(self.send())
+        self.gui.GetWindowText.return_value = '雀魂'
+        self.proc.GetWindowThreadProcessId.return_value = (1, 75)
+        self.assertFalse(self.send())
+        self.api.SetCursorPos.assert_not_called()
+        self.api.mouse_event.assert_not_called()
+
+    def test_key_down_or_occluded(self):
+        for key in (capture.win32con.VK_F8, capture.win32con.VK_LBUTTON, capture.win32con.VK_RBUTTON):
+            self.api.GetAsyncKeyState.side_effect = lambda vk: 0x8000 if vk == key else 0
+            self.assertFalse(self.send())
+        self.api.GetAsyncKeyState.side_effect = None
+        self.gui.GetAncestor.return_value = 99
+        self.assertFalse(self.send())
+        self.api.mouse_event.assert_not_called()
+
+    def test_cancelled_during_mouse_movement(self):
+        active = Mock(side_effect=[True, False])
+        self.assertFalse(self.target.click(self.point, self.rect, active))
+        self.api.mouse_event.assert_not_called()
+
+    def test_manual_cursor_movement(self):
+        self.api.GetCursorPos.side_effect = [(7, 12), (30, 40), (30, 40)]
+        self.assertFalse(self.send())
+        self.api.SetCursorPos.assert_called_once()
+        self.api.mouse_event.assert_not_called()
+
+
+@unittest.skipUnless(sys.platform == 'win32', 'Windows only')
+class NativeOverlay(unittest.TestCase):
+    def test_offscreen_paint_hit_test_and_cleanup(self):
+        from overlay import GREEN, Marker, ScoreOverlay
+        layer = ScoreOverlay()
+        self.addCleanup(layer.close)
+        gui, con = layer.gui, layer.con
+        marker = Marker('1m', -238.7, GREEN, (50, 420, 88, 440))
+        # Only exercise the helper's own window, outside the visible desktop.
+        with patch.object(gui, 'DrawText', wraps=gui.DrawText) as draw:
+            layer.show((-28000, -28000, 960, 540), (marker,))
+            self.assertIn('-238.7', [c.args[1] for c in draw.call_args_list])
+        hwnd, = layer.items
+        ex = gui.GetWindowLong(hwnd, con.GWL_EXSTYLE)
+        self.assertTrue(ex & con.WS_EX_TRANSPARENT)
+        self.assertTrue(ex & con.WS_EX_NOACTIVATE)
+        self.assertEqual(gui.SendMessage(hwnd, con.WM_NCHITTEST, 0, 0), con.HTTRANSPARENT)
+        layer.show(layer.rect, ())
+        self.assertFalse(gui.IsWindow(hwnd))
+        self.assertIsNone(layer.rect)
+
+
+@unittest.skipUnless(sys.platform == 'win32', 'Windows only')
+class Controls(unittest.TestCase):
+    def setUp(self):
+        root = app.tk.Tk()
+        root.withdraw()
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch('adaptive.Path.home', return_value=self.home))
+        self.enterContext(patch('dashboard.RotatingFileHandler', return_value=logging.NullHandler()))
+        window = capture.WindowInfo(17, '雀魂', (0, 0, 1280, 720), True)
+        self.enterContext(patch.object(app, 'list_candidate_windows', return_value=[window]))
+        self.enterContext(patch.object(app.MajsoulAdvisorApp, '_start_monitor_thread'))
+        self.target = self.enterContext(patch.object(app.GameTarget, 'bind')).return_value
+        self.target.foreground_rect.return_value = window.rect
+        self.capture = self.enterContext(patch.object(app, 'capture_rect', return_value=Image.new('RGB', (1280, 720))))
+        self.stop = self.enterContext(patch.object(app, 'stop_key_down', return_value=False))
+        self.hotkey = self.enterContext(patch.object(app, 'StopHotkey')).return_value
+        self.hotkey.pressed.is_set.return_value = False
+        self.ui = app.MajsoulAdvisorApp(root)
+        self.addCleanup(self.ui.on_close)
+        # A later test may run the Tk event loop in another interpreter.
+        # Remove outstanding timers before destroying this test's widgets.
+        def cancel_callbacks():
+            for job in root.tk.call('after', 'info'):
+                root.after_cancel(job)
+        self.addCleanup(cancel_callbacks)
+        self.ui.dashboard.window.geometry('820x520+-28000+-28000')
+
+    def test_style_controls_save_reset_and_fit_minimum_size(self):
+        ui = self.ui
+        page = ui.dashboard
+        ui.root.update()
+        self.assertGreater(page.style_scale.winfo_width(), 100)
+        for widget in (page.style_label, page.style_reset, page.run, page.best,
+                       page.current_expectation, page.previous_label, page.previous_expectation):
+            self.assertTrue(widget.winfo_ismapped())
+        self.assertFalse(hasattr(page, 'log'))
+        self.assertEqual(page.style_label['text'], '均衡')
+        page.style_scale.set(-6)
+        self.assertEqual(page.style_label['text'], '偏防守 6')
+        page.save_style()
+        self.assertEqual(json.loads(page.prefs.path.read_text(encoding='utf8'))['aggression'], -6)
+        page.run.invoke()
+        self.assertEqual(ui._autoplay[0].planner.aggression, -6)
+        original = ui._autoplay
+        page.style_reset.invoke()
+        self.assertEqual(page.style_scale.get(), 0)
+        self.assertEqual(page.style_label['text'], '均衡')
+        self.assertIs(ui._autoplay[0], original[0])
+        page.run.invoke()
+        page.run.invoke()
+        self.assertEqual(ui._autoplay[0].planner.aggression, 0)
+        page.save_style()
+        self.assertEqual(page.prefs.aggression, 0)
+        self.target.click.assert_not_called()
+
+    def test_style_invalidates_in_flight_input_and_old_scores(self):
+        ui = self.ui
+        page = ui.dashboard
+        page.run.invoke()
+        original = ui._autoplay
+        session = original[0]
+        session.preview_key = session.coverage_cache = ('cached',)
+        def edit(grab, click):
+            page.style_scale.set(9)
+            self.assertFalse(click((50, 40)))
+        session.tick = edit
+        ui._run_autoplay_tick(original)
+        self.target.click.assert_not_called()
+        self.assertEqual(page.style_label['text'], '偏进攻 9')
+        self.assertIs(ui._autoplay[0], session)
+        ui._on_autoplay_update(original, 'stale', None, True)
+        self.assertEqual(page.action, '待更新')
+        session.tick = Mock(return_value='new')
+        ui._run_autoplay_tick(original)
+        session.tick.assert_not_called()
+        ui._run_autoplay_tick(ui._autoplay)
+        session.tick.assert_called_once()
+        self.assertEqual(session.planner.aggression, 9)
+        self.assertIsNone(session.preview_key)
+        self.assertIsNone(session.coverage_cache)
+
+    def test_style_flush_on_close_and_reload(self):
+        ui = self.ui
+        page = ui.dashboard
+        page.style_scale.set(-7)
+        page.style_scale.set(4)
+        self.assertFalse(page.prefs.path.exists())
+        with patch.object(ui.root, 'destroy'):
+            ui.on_close()
+        self.assertEqual(page.prefs.aggression, 4)
+        fresh = app.Dashboard(ui)
+        fresh.show()
+        self.assertEqual(fresh.style_scale.get(), 4)
+        self.assertEqual(fresh.style_label['text'], '偏进攻 4')
+
+    def test_current_and_previous_projections_and_round_reset(self):
+        from autoplay import Action
+        page = self.ui.dashboard
+        page.mode_var.set('推荐')
+        page._mode_changed()
+        page.run.invoke()
+        s = self.ui._autoplay[0]
+        b = BoardState('1m 2m 3m 2p 3p 4p 4s 5s 6s 2s 3s 5z 5z 7z'.split(), wall_remaining=24)
+        s.round.observe(b)
+        advice = recommend_discards(b)
+        s.planner.apply(b, advice, float('inf'))
+        s.decision = Action('riichi', '7z')
+        s.input_status = 'preview'
+        s._remember_decision(b, advice, s.decision)
+        page.update(s, '预演', (None, RecognitionResult(b, 'default'), advice, 100))
+        text = page.current_expectation['text']
+        self.assertIn('6 巡内 · 32 组', text)
+        self.assertIn('有役听牌及以上 100.0%', text)
+        self.assertIn('模拟自摸和牌', text)
+        self.assertIn('暂无', page.previous_label['text'])
+        s._finish_decision()
+        s.waiting_hand = tuple(b.hand[:-1])
+        s.decision = None
+        page.update(s, '等待摸牌', None)
+        self.assertEqual(page.current_expectation['text'], '—')
+        self.assertEqual(page.previous_expectation['text'], text)
+        self.assertIn('立直切', page.previous_label['text'])
+        self.assertIn('建议', page.previous_label['text'])
+        self.assertIn('预计放铳损失', page.previous_label['text'])
+        self.ui.root.update()
+        for widget in (page.previous_label, page.previous_expectation, page.note):
+            self.assertGreaterEqual(widget.winfo_width(), widget.winfo_reqwidth())
+            self.assertGreaterEqual(widget.winfo_height(), widget.winfo_reqheight())
+        s.round.active = False
+        s._reset_round()
+        page.update(s, '结算', None)
+        self.assertIn('暂无', page.previous_label['text'])
+        self.assertEqual(page.previous_expectation['text'], '—')
+        self.target.click.assert_not_called()
+
+    def test_expectation_distinguishes_missing_samples_and_zero_completions(self):
+        from dashboard import expectation
+        record = Mock(samples=0, depth=0, candidate=Mock())
+        self.assertIn('静态评分', expectation(record))
+        self.assertNotIn('%', expectation(record))
+        record.samples, record.depth = 20, 4
+        record.candidate.tenpai_samples = 5
+        record.candidate.complete_samples = 0
+        self.assertIn('有役听牌及以上 25.0%', expectation(record))
+        self.assertIn('模拟自摸和牌 0.0%', expectation(record))
+        self.assertIn('和牌平均 —', expectation(record))
+        record.candidate = None
+        self.assertNotIn('%', expectation(record))
+
+    def test_coverage_discards_late_updates_after_focus_loss_and_stop(self):
+        ui = self.ui
+        ui.dashboard.mode_var.set('覆盖')
+        ui.dashboard._mode_changed()
+        with patch.object(app, 'ScoreOverlay') as overlay:
+            ui.dashboard.run.invoke()
+        binding = ui._autoplay
+        self.assertTrue(binding[0].settings.coverage)
+        rect = self.target.foreground_rect.return_value
+        layer = overlay.return_value
+        layer.rect = rect
+        scores = (Mock(),)
+        now = app.time.monotonic()
+        ui._set_scores(binding, rect, scores, now)
+        layer.show.assert_called_once_with(rect, scores)
+        self.target.foreground_rect.return_value = None
+        ui._poll_stop_key()
+        layer.hide.assert_called_once()
+        self.target.foreground_rect.return_value = rect
+        ui.dashboard.run.invoke()
+        self.assertEqual(layer.hide.call_count, 2)
+        ui._set_scores(binding, rect, scores, now)
+        layer.show.assert_called_once()
+        self.target.click.assert_not_called()
+
+    def test_default_off_preview_and_hotkey(self):
+        ui = self.ui
+        self.assertIsNone(ui._autoplay)
+        ui.preview_var.set(True)
+        ui._autoplay_setting_changed()
+        ui.dashboard.run.invoke()
+        binding = ui._autoplay
+        self.assertTrue(binding[0].settings.preview)
+        self.stop.return_value = True
+        ui._poll_stop_key()
+        self.assertIsNone(ui._autoplay)
+        self.assertIn('F8', ui.dashboard.live)
+        ui._on_autoplay_update(binding, 'stale', None)
+        self.assertIn('F8', ui.dashboard.live)
+        self.target.click.assert_not_called()
+
+    def test_short_stop_press_blocks_click_until_tk_stops(self):
+        self.ui.dashboard.run.invoke()
+        binding = self.ui._autoplay
+        self.hotkey.pressed.is_set.return_value = True
+        binding[0].tick = lambda grab, click: self.assertFalse(click((10, 20)))
+        self.ui._run_autoplay_tick(binding)
+        self.target.click.assert_not_called()
+        self.ui._poll_stop_key()
+        self.assertIsNone(self.ui._autoplay)
+        self.hotkey.close.assert_called_once()
+
+    def test_dashboard_automatic_export_and_restart(self):
+        page = self.ui.dashboard
+        page.mode_var.set('推荐')
+        page._mode_changed()
+        page.run.invoke()
+        session = self.ui._autoplay[0]
+        self.assertEqual(session.settings.strategy, '智能推演')
+        session.tick(lambda: None, self.target.click)
+        page.run.invoke()
+        path, = (self.home / '.majsoul-advisor/exports').glob('*.json')
+        data = json.loads(path.read_text(encoding='utf8'))
+        self.assertTrue(data['settings']['preview'])
+        self.assertEqual(data['events'][0]['phase'], '暂停')
+        self.assertIn(path.name, page.hint)
+        page.run.invoke()
+        self.assertEqual(self.ui._autoplay[0].planner.match.remaining, -1)
+        self.assertIn('未知', page.context)
+        self.target.click.assert_not_called()
+
+    def test_mode_change_stops_and_requires_restart(self):
+        page = self.ui.dashboard
+        page.run.invoke()
+        page.mode_var.set('推荐')
+        page._mode_changed()
+        self.assertIsNone(self.ui._autoplay)
+        self.assertEqual(page.run['text'], '开启推荐')
+        self.target.click.assert_not_called()
+
+    def test_absent_target_blocks_session(self):
+        with patch.object(app, 'list_candidate_windows', return_value=[]):
+            self.ui.dashboard.run.invoke()
+        self.assertIsNone(self.ui._autoplay)
+        self.assertIn('打开雀魂', self.ui.dashboard.live)
+        self.capture.assert_not_called()
+
+    def test_three_player_details_and_reset(self):
+        page = self.ui.dashboard
+        page.run.invoke()
+        session = self.ui._autoplay[0]
+        board = BoardState('1p 2p 3p 4s 5s 6s 2s 3s 5z 5z 7z 7z 7z 1z'.split(), player_count=3,
+                           scores=[39900, 21800, 43300], self_dealer=True, rounds_to_all_last=0,
+                           round_label='东3局', wall_remaining=18)
+        board.riichi[2] = True
+        session.round.observe(board)
+        advice = recommend_discards(board)
+        session.planner.apply(board, advice, float('inf'))
+        for seats, labels in [((0, 2, 3), ('下家（上）', '上家（左）')),
+                              ((0, 1, 2), ('下家（右）', '上家（上）')),
+                              ((), ('下家', '上家'))]:
+            rec = RecognitionResult(board, 'default', seat_positions=seats)
+            page.update(session, '预演', (None, rec, advice, 300))
+            self.assertIn(labels[0] + ' 21,800', page.public)
+            self.assertIn(labels[1] + ' 43,300', page.public)
+            self.assertIn('立直', page.public)
+            self.assertNotIn('对家', page.public)
+            self.assertIn('东3局', page.context)
+            self.assertEqual(page.metrics[4], '6 巡 / 32 组')
+        session.round.active = False
+        session._reset_round()
+        page.update(session, '结算', None)
+        self.assertIn('未知', page.context)
+        self.assertNotIn('43,300', page.public)
+        self.assertEqual(page.metrics[4], '—')
+
+    def test_cancellation_between_capture_and_input(self):
+        ui = self.ui
+        ui.dashboard.run.invoke()
+        binding = ui._autoplay
+        actions = []
+
+        def tick(grab, click):
+            actions.append(grab() is not None)
+            ui._stop_autoplay()
+            ui.dashboard.run.invoke()
+            actions.append(click((50, 40)))
+            actions.append(grab() is not None)
+
+        binding[0].tick = tick
+        ui._run_autoplay_tick(binding)
+        self.assertEqual(actions, [True, False, False])
+        self.target.click.assert_not_called()

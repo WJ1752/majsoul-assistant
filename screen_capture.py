@@ -6,9 +6,10 @@ from __future__ import annotations
 
 import ctypes
 import os
+import threading
 import time
 from dataclasses import dataclass
-from typing import List, Optional, Set, Tuple
+from typing import Callable, List, Optional, Set, Tuple
 
 import numpy as np
 from PIL import Image, ImageGrab
@@ -41,7 +42,7 @@ enable_dpi_awareness()
 PW_RENDERFULLCONTENT = 2
 SRCCOPY_BLT = win32con.SRCCOPY | getattr(win32con, 'CAPTUREBLT', 0x40000000)
 
-_OWN_TITLE_KEYWORDS = ('雀魂屏幕识别', '何切分析助手', '识别结果标注预览')
+_OWN_TITLE_KEYWORDS = ('雀魂麻将助手', '雀魂屏幕识别', '何切分析助手', '识别结果标注预览')
 _MAJSOUL_PROC_KEYWORDS = ('jantama', 'mahjongsoul', 'mahjong_soul')
 _MAJSOUL_TITLE_KEYWORDS = ('雀魂', 'mahjongsoul', 'mahjong soul', 'jantama', 'じゃんたま')
 
@@ -204,7 +205,106 @@ def find_majsoul_window(exclude_hwnds: Optional[Set[int]] = None) -> Optional[Wi
     return None
 
 
-def capture_rect(left: int, top: int, width: int, height: int) -> Optional[Image.Image]:
+def stop_key_down() -> bool:
+    return bool(win32api.GetAsyncKeyState(win32con.VK_F8) & 0x8000)
+
+
+class StopHotkey:
+    """Keep a short F8 tap latched until Tk acknowledges it, only during autoplay."""
+    def __init__(self):
+        self.pressed = threading.Event()
+        self._done = threading.Event()
+        self._thread = threading.Thread(target=self._listen, daemon=True)
+        self._thread.start()
+
+    def _listen(self):
+        # Tk consumes thread messages, so use a private message queue. If F8
+        # is already reserved, the existing physical key checks still work.
+        try:
+            win32gui.RegisterHotKey(None, 1, 0, win32con.VK_F8)
+        except win32gui.error:
+            return
+        try:
+            while not self._done.wait(.01):
+                found, msg = win32gui.PeekMessage(None, win32con.WM_HOTKEY, win32con.WM_HOTKEY, win32con.PM_REMOVE)
+                if found and msg[1] == win32con.WM_HOTKEY:
+                    self.pressed.set()
+                    break
+        finally:
+            win32gui.UnregisterHotKey(None, 1)
+
+    def close(self):
+        self._done.set()
+        self._thread.join(.2)
+
+
+@dataclass(frozen=True)
+class GameTarget:
+    """Bind one autoplay session to the original process and top-level window."""
+    hwnd: int
+    pid: int
+    browser: bool
+
+    @classmethod
+    def bind(cls, window: WindowInfo) -> Optional[GameTarget]:
+        if not window.is_majsoul or not get_client_screen_rect(window.hwnd):
+            return None
+        proc = _get_process_basename(window.hwnd).lower()
+        browser = proc in ('chrome.exe', 'msedge.exe', 'firefox.exe', 'brave.exe', 'opera.exe')
+        if not browser and not any(key in proc for key in _MAJSOUL_PROC_KEYWORDS):
+            return None
+        _, pid = win32process.GetWindowThreadProcessId(window.hwnd)
+        return cls(window.hwnd, pid, browser)
+
+    def foreground_rect(self):
+        if win32gui.GetForegroundWindow() != self.hwnd or stop_key_down():
+            return None
+        if win32process.GetWindowThreadProcessId(self.hwnd)[1] != self.pid:
+            return None
+        if self.browser:
+            title = win32gui.GetWindowText(self.hwnd).lower()
+            if not any(k in title for k in _MAJSOUL_TITLE_KEYWORDS):
+                return None
+        return get_client_screen_rect(self.hwnd)
+
+    def click(self, point: Tuple[int, int], rect: Tuple[int, int, int, int], active: Callable[[], bool]) -> bool:
+        """Perform a single foreground click, never stealing focus or dragging the user's mouse."""
+        left, top, w, h = rect
+        x, y = point
+        if not (0 <= x < w and 0 <= y < h):
+            return False
+        pos = (left + x, top + y)
+
+        def allowed():
+            if not active() or self.foreground_rect() != rect:
+                return False
+            if any(win32api.GetAsyncKeyState(k) & 0x8000 for k in (win32con.VK_LBUTTON, win32con.VK_RBUTTON)):
+                return False
+            hit = win32gui.WindowFromPoint(pos)
+            return hit and win32gui.GetAncestor(hit, win32con.GA_ROOT) == self.hwnd
+
+        if not allowed():
+            return False
+        old_pos = win32api.GetCursorPos()
+        win32api.SetCursorPos(pos)
+        try:
+            # Let the client sample hover, press and release before restoring the cursor.
+            time.sleep(0.070)
+            if win32api.GetCursorPos() != pos or not allowed():
+                return False
+            win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+            try:
+                time.sleep(0.085)
+            finally:
+                win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+            time.sleep(0.060)
+            return True
+        finally:
+            if win32api.GetCursorPos() == pos and win32gui.GetForegroundWindow() == self.hwnd:
+                win32api.SetCursorPos(old_pos)
+
+
+def capture_rect(left: int, top: int, width: int, height: int, *, layered=True) -> Optional[Image.Image]:
     """Capture a virtual-screen rectangle via GetDC(0) BitBlt into an RGB PIL Image, with ImageGrab fallback."""
     if width <= 0 or height <= 0:
         return None
@@ -217,7 +317,7 @@ def capture_rect(left: int, top: int, width: int, height: int) -> Optional[Image
         bmp.CreateCompatibleBitmap(img_dc, width, height)
         old_bmp = mem_dc.SelectObject(bmp)
         try:
-            mem_dc.BitBlt((0, 0), (width, height), img_dc, (left, top), SRCCOPY_BLT)
+            mem_dc.BitBlt((0, 0), (width, height), img_dc, (left, top), SRCCOPY_BLT if layered else win32con.SRCCOPY)
         except Exception:
             mem_dc.BitBlt((0, 0), (width, height), img_dc, (left, top), win32con.SRCCOPY)
         bmp_info = bmp.GetInfo()

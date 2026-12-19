@@ -1,0 +1,216 @@
+"""Read the public scoreboard from the same rectified image as the rivers."""
+from functools import lru_cache
+from pathlib import Path
+import sys
+
+import cv2
+import numpy as np
+
+
+@lru_cache(maxsize=1)
+def templates():
+    base = Path(getattr(sys, '_MEIPASS', Path(__file__).parent))
+    with np.load(base / 'assets' / 'scoreboard.npz', allow_pickle=False) as data:
+        return dict(data)
+
+
+def _trim(a):
+    y, x = np.where(a > 0.31)
+    if not len(y):
+        return a[:0, :0]
+    return a[y.min():y.max()+1, x.min():x.max()+1]
+
+
+def glyph(a):
+    crop = _trim(a)
+    if crop.size < 18:
+        return np.zeros(16 * 12, np.float32)
+    v = cv2.resize(crop.astype(np.float32), (12, 16)).ravel()
+    v -= v.mean()
+    return v / max(.001, float(np.linalg.norm(v)))
+
+
+def _similarities(a, family):
+    data = templates()
+    scores = np.einsum("ij,j->i", data[family], glyph(a))
+    by_label = np.full(10, -1.)
+    np.maximum.at(by_label, data[family + '_labels'], scores)
+    return by_label
+
+
+def _read(a, family, threshold=.56, margin=.045):
+    by_label = _similarities(a, family)
+    second, first = by_label.argsort()[-2:]
+    if by_label[first] >= threshold and by_label[first] - by_label[second] >= margin:
+        return int(first)
+    return None
+
+
+def _score_digits(center, seat):
+    r, g, b = np.rot90(center, -seat)[153:211, 80:182].astype(np.float32).transpose(2, 0, 1)
+    # Select a band of thin yellow strokes. The much wider turn light is nearby.
+    ink = np.clip(np.minimum((r-b-7)/88, (g-75)/120), 0, 1)
+    rows = (ink > .31).sum(axis=1)
+    good = np.where((rows >= 3) & (rows < 50))[0]
+    bands = np.split(good, np.where(np.diff(good) > 1)[0]+1)
+    for band in bands:
+        if not 12 <= len(band) <= 19:
+            continue
+        line = _trim(ink[band])
+        width = line.shape[1]
+        n = round(width / 9.45)
+        if not 1 <= n <= 6 or not -4.5 <= width - 9.45*n <= 3:
+            continue
+        # The least significant digit is always zero. Align the narrow 1
+        # from the right edge to avoid shifting the following digits.
+        cuts = [0] + [round(width + .5 - 9.45*k) for k in reversed(range(1, n))] + [width]
+        return [line[:, l:h] for l,h in zip(cuts, cuts[1:])]
+    return []
+
+
+def _scoreboard(bev):
+    # Capturing a client area instead of a decorated window changes the
+    # vertical origin of the rectified table. Anchor to the cyan round line.
+    r, g, b = bev[620:688, 605:675].astype(np.int16).transpose(2, 0, 1)
+    rows = np.flatnonzero(((np.minimum(g, b) - r) > 54).sum(axis=1) >= 4)
+    origin = 540
+    for run in np.split(rows, np.flatnonzero(np.diff(rows) > 1) + 1):
+        if 18 <= len(run) <= 26:
+            origin = 620 + int(run[0]) - 112
+            break
+    return bev[origin:origin+260, 510:770]
+
+
+def compass_seats(bev):
+    center = _scoreboard(bev)
+    seats = tuple(i for i in range(4) if _score_digits(center, i))
+    if len(seats) in (3, 4) and 0 in seats and _dealer_seat(center, seats) is not None:
+        return seats
+    return ()
+
+
+def _dealer_seat(center, seats):
+    red = []
+    for i, (x,y) in enumerate(((52,216), (211,216), (211,60), (52,60))):
+        r,g,b = center[y-14:y+14, x-14:x+14].astype(np.int16).transpose(2,0,1)
+        marked = ((r-g > 55) & (r-b > 45) & (r > 120)).sum() > 220
+        white = ((b > 130) & (r > 120) & (g > 120)).sum() > 100
+        if (marked or white) != (i in seats) or (marked and white):
+            return None
+        if marked:
+            red.append(i)
+    return red[0] if len(red) == 1 else None
+
+
+def _center_text(center):
+    r,g,b = center[104:177,100:163].astype(np.float32).transpose(2,0,1)
+    ink = np.clip((np.minimum(g,b)-r-15)/125, 0, 1)
+    top, bottom = _trim(ink[:38]), _trim(ink[39:])
+    if not 42 <= top.shape[1] <= 51 or not 18 <= len(top) <= 26:
+        return [], []
+    wind = top[:, :16]
+    number = top[:,16:-16]
+    wall = []
+    if 13 <= len(bottom) <= 21 and 40 <= bottom.shape[1] <= 51:
+        wall = [bottom[:, -26:-13], bottom[:, -13:]]
+    return [wind, number], wall
+
+
+def _header(frame):
+    h,w = frame.shape[:2]
+    scale = min(w / 1920., h / 1030.)
+    region = cv2.resize(frame[:round(280*scale),:round(340*scale)], (340,280))
+    r,g,b = region.astype(np.float32).transpose(2,0,1)
+    gold = np.clip(np.minimum((r-b-14)/95,(g-70)/100), 0, 1)
+    white = np.clip((np.minimum(np.minimum(r,g),b)-85)/120, 0, 1)
+    return gold, white
+
+
+def _format_and_sticks(frame):
+    gold, white = _header(frame)
+    score, pos = -1, None
+    for scale in (.94, 1., 1.06):
+        pattern = cv2.resize(templates()['person'], None, fx=scale, fy=scale)
+        mat = cv2.matchTemplate(gold[166:276,115:289], pattern, cv2.TM_CCORR_NORMED)
+        _, peak, _, (x,y) = cv2.minMaxLoc(mat)
+        if peak > score:
+            score, pos = peak, (115+x,166+y,scale)
+    mode = None
+    if score > .72:
+        x,y,s = pos
+        suffix = gold[y:y+round(32*s), x+round(30*s):x+round(60*s)]
+        mode = _read(suffix, 'mode', .61, .08)
+    # Locate the left riichi-stick counter independently from the mode text.
+    mat = cv2.matchTemplate(white[105:229,22:160], templates()['stick'], cv2.TM_CCORR_NORMED)
+    _, peak, _, (x,y) = cv2.minMaxLoc(mat)
+    count = None
+    if peak > .72:
+        count = _read(white[y+105:y+141,x+78:x+109], 'counter', .66)
+    return mode, count
+
+
+def rounds_left(players, mode, wind, number):
+    if players not in (3, 4) or mode not in (0,1) or wind not in (0,1) or number is None or not 1 <= number <= players:
+        return None
+    return (mode - wind + 1) * players - number if wind <= mode else None
+
+
+def read_context(frame, bev, seats):
+    center = _scoreboard(bev)
+    dealer = _dealer_seat(center, seats)
+    top, wall = _center_text(center)
+    if not top or dealer is None or len(seats) not in (3, 4) or seats[0] != 0:
+        return {}
+    mode, sticks = _format_and_sticks(frame)
+    wind = _read(top[0], 'wind', .61)
+    number = _read(top[1], 'round', .57)
+    players = len(seats)
+    left = rounds_left(players, mode, wind, number)
+    # The empty position in sanma does not rotate through the winds.
+    own_wind = '东南西北'[(-seats.index(dealer)) % players]
+    result = dict(self_dealer=dealer == 0, seat_wind=own_wind, rounds_to_all_last=left)
+    if wind is not None and number and number <= players:
+        result['round_label'] = '东南'[wind] + str(number) + '局'
+    if wall:
+        digits = [_read(d, 'wall') for d in wall]
+        if None not in digits:
+            tiles = 10*digits[0]+digits[1]
+            if 0 <= tiles <= (55 if players == 3 else 70):
+                result['wall_remaining'] = tiles
+    scores = _read_scores(center, seats, sticks)
+    if scores:
+        result['scores'] = scores
+    return result
+
+
+def _read_scores(center, seats, sticks):
+    """Resolve one ambiguous digit only when both the image and total support it."""
+    target = (105000 if len(seats) == 3 else 100000) - 1000 * (sticks or 0)
+    scores = []
+    widths = []
+    ambiguous = None
+    for seat in seats:
+        cells = _score_digits(center, seat)
+        if not cells:
+            return []
+        value = 0
+        for j, cell in enumerate(cells):
+            digit = _read(cell, 'digit')
+            if digit is None:
+                if ambiguous is not None or sticks is None:
+                    return []
+                ambiguous = (len(scores), 10**(len(cells)-j-1), _similarities(cell, 'digit'))
+                digit = 0
+            value = value * 10 + digit
+        scores.append(value)
+        widths.append(len(cells))
+    if ambiguous is not None:
+        index, scale, confidence = ambiguous
+        digit, remainder = divmod(target - sum(scores), scale)
+        if (remainder or not 0 <= digit <= 9 or confidence[digit] < .56
+                or confidence.max() - confidence[digit] > .045):
+            return []
+        scores[index] += digit * scale
+    if sum(scores) != target or any(v % 100 or len(str(v)) != w for v, w in zip(scores, widths)):
+        return []
+    return scores

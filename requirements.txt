@@ -1,0 +1,5 @@
+numpy>=1.26
+Pillow>=10
+pywin32>=306
+opencv-python-headless>=4.8
+mahjong==2.3.0
