@@ -87,6 +87,35 @@ class SyntheticScreens(unittest.TestCase):
         cls.recognizer = BoardRecognizer()
         cls.detector = ActionRecognizer()
 
+    def test_small_concealed_kan_requires_two_matching_backs(self):
+        r = self.recognizer
+        with np.load(resource_path('assets/templates.npz')) as tiles:
+            face = tiles['mjp_templates'][r.mjp_variant_names.index('cat_clean'), r.tile_names.index('6p')]
+            backs = tiles['back_mjp']
+            pattern = backs[r.back_names.index('mjp_tianrandaiyouling')]
+            other = backs[r.back_names.index('mjp_25chunjie')]
+        # Off-row textures crowd the coarse shortlist. The two actual backs
+        # agree with each other but individually match a stock template weakly.
+        mat = (38, 65, 47)
+        local = np.full((135, 530, 3), mat, np.uint8)
+        weak = (.54 * pattern + .46 * other).astype(np.uint8)
+        for x, tile in zip((348, 384, 420, 456), (weak, face, face, weak)):
+            local[41:83, x:x+30] = tile
+        for x in range(4, 500, 36):
+            for y in (0, 92):
+                local[y:y+42, x:x+30] = other
+
+        def scan():
+            return r._scan_meld_local(local, 'cat', (140, 560, 275, 1090), 1, 958, 420)
+
+        groups, boxes = scan()
+        self.assertEqual(groups, [['6p'] * 4])
+        self.assertEqual([box.is_back for box in boxes], [True, False, False, True])
+        local[41:83, 348:378] = mat
+        self.assertEqual(scan(), ([], []))
+        local[41:83, 348:378] = backs[r.back_names.index('mjp_2308event')]
+        self.assertEqual(scan(), ([], []))
+
     def test_prompt_positions_and_variant_sizes(self):
         for height in (540, 720, 1080, 1440, 2160):
             for variant in (0, 1):

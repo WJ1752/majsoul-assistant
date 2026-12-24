@@ -1622,6 +1622,48 @@ class BoardRecognizer:
                 end = i
         return result
 
+    @classmethod
+    def _recover_kan_backs(cls, strip, bank, view, shape):
+        """Check only the two outside slots of a strong, aligned pair of faces."""
+        faces = sorted((b for b in strip if not b.is_back), key=lambda b: b.box[0])
+        rh, rw = shape
+        for a, b in zip(faces, faces[1:]):
+            if (a.is_rotated or b.is_rotated or min(a.score, b.score) < .60
+                    or code_to_34(a.label) != code_to_34(b.label)):
+                continue
+            ax, ay, right, bottom = a.box
+            bx, by = b.box[:2]
+            pitch = bx - ax
+            if abs(pitch - BEV_TILE_W) > 4 or abs(ay - by) > 4:
+                continue
+            w, h = right - ax, bottom - ay
+            y = (ay + by) // 2
+            ends = (ax - pitch, bx + pitch)
+            if ends[0] < 2 or ends[1] + w + 2 > rw or y < 2 or y + h + 2 > rh:
+                continue
+            slots = [(x, y, x + w, y + h) for x in ends]
+            occupied = [[t for t in strip if cls._box_iou(slot, t.box) > .25] for slot in slots]
+            if all(occupied) or any(not t.is_back or t.is_rotated for hits in occupied for t in hits):
+                continue
+
+            # Some small, patterned backs match the stock template weakly. Require
+            # two independent matches to the same back AND matching texture. Flat
+            # mat pixels or a single back beside a partial pon cannot establish a kan.
+            coords = [(x + dx, y + dy) for x in ends for dy in range(-2, 3) for dx in range(-2, 3)]
+            patches = _sample_sliding_view(*view, coords)
+            features = _compute_features(patches)
+            scores, labels, backs = bank.match_features(features, patches)
+            i, j = int(np.argmax(scores[:25])), 25 + int(np.argmax(scores[25:]))
+            gray, _, _, rgb, std, _ = features
+            if (not (backs[i] and backs[j]) or labels[i] != labels[j] or min(scores[i], scores[j]) < .36
+                    or min(std[i], std[j]) < 16 or gray[i] @ gray[j] < .80
+                    or np.max(np.abs(rgb[i] - rgb[j])) > 20):
+                continue
+            for hits, k in zip(occupied, (i, j)):
+                if not hits:
+                    x, y0 = coords[k]
+                    strip.append(DetectedBox(labels[k], float(scores[k]), (x, y0, x + w, y0 + h), True))
+
     def _scan_meld_local(
         self,
         local_rgb: np.ndarray,
@@ -1658,6 +1700,7 @@ class BoardRecognizer:
             for x in range(0, max(1, rw - uw + 1), step)
             if (gstd_u[y, x] > 5.0 and br_u[y, x]) or (gstd_u[y, x] > 16.0) or br_u_wh[y, x]
         ]
+        up_view = None
         if up_coords:
             uwin_c, usx_c, usy_c = _make_sliding_view(local_rgb, uw, uh, self.mjp_cw, self.mjp_ch)
             ub_c = _sample_sliding_view(uwin_c, usx_c, usy_c, up_coords)
@@ -1669,25 +1712,27 @@ class BoardRecognizer:
                     x, y = up_coords[i]
                     if (not ubk[i]) and (not br_u[y, x]):
                         continue
-                    coarse_u.append((float(sc), x, y))
-            coarse_u.sort(key=lambda z: -z[0])
+                    # Mat textures can fill the shortlist with spurious backs.
+                    # Keep faces first, as every legal meld needs at least two.
+                    coarse_u.append((bool(ubk[i]), -float(sc), x, y))
+            coarse_u.sort()
             kept_u = []
-            for s, cx, cy in coarse_u:
-                if any(abs(cx - kx) < uw * 0.55 and abs(cy - ky) < uh * 0.55 for _, kx, ky in kept_u):
+            for _, _, cx, cy in coarse_u:
+                if any(abs(cx - kx) < uw * 0.55 and abs(cy - ky) < uh * 0.55 for kx, ky in kept_u):
                     continue
-                kept_u.append((s, cx, cy))
+                kept_u.append((cx, cy))
                 if len(kept_u) >= 24:
                     break
             if kept_u:
-                uwin_f, usx_f, usy_f = _make_sliding_view(local_rgb, uw, uh, self.mjp_w, self.mjp_h)
+                up_view = _make_sliding_view(local_rgb, uw, uh, self.mjp_w, self.mjp_h)
                 r_coords: List[Tuple[int, int]] = []
-                for _, cx, cy in kept_u:
+                for cx, cy in kept_u:
                     for dy in range(-2, 3):
                         ny = max(0, min(rh - uh, cy + dy))
                         for dx in range(-2, 3):
                             nx = max(0, min(rw - uw, cx + dx))
                             r_coords.append((nx, ny))
-                rb = _sample_sliding_view(uwin_f, usx_f, usy_f, r_coords)
+                rb = _sample_sliding_view(*up_view, r_coords)
                 rsc, rlbl, rbk = up_bank.match_batch(rb)
                 for k_idx in range(len(kept_u)):
                     off = k_idx * 25
@@ -1774,6 +1819,8 @@ class BoardRecognizer:
 
         strip = [DetectedBox(lbl, sc, (x0, y0, x1, y1), is_bk, is_rot)
                  for sc, lbl, is_bk, is_rot, x0, y0, x1, y1 in kept]
+        if up_view is not None:
+            self._recover_kan_backs(strip, up_bank, up_view, (rh, rw))
         meld_groups: List[List[str]] = []
         boxes: List[DetectedBox] = []
         for codes, group in self._split_melds(strip):

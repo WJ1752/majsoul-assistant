@@ -181,7 +181,7 @@ class Controls(unittest.TestCase):
         s.decision = None
         page.update(s, '等待摸牌', None)
         self.assertEqual(page.current_expectation['text'], '—')
-        self.assertEqual(page.previous_expectation['text'], text)
+        self.assertEqual(page.previous_expectation['text'], text.replace('进张', '当时进张'))
         self.assertIn(label, page.previous_label['text'])
         self.assertIn('建议', page.previous_label['text'])
         self.assertIn('预计放铳损失', page.previous_label['text'])
@@ -194,6 +194,35 @@ class Controls(unittest.TestCase):
         page.update(s, '结算', None)
         self.assertIn('暂无', page.previous_label['text'])
         self.assertEqual(page.previous_expectation['text'], '—')
+        self.target.click.assert_not_called()
+
+    def test_current_wait_changes_after_kan_without_rewriting_previous_decision(self):
+        from autoplay import Action
+        page = self.ui.dashboard
+        page.mode_var.set('推荐')
+        page._mode_changed()
+        page.run.invoke()
+        session = self.ui._autoplay[0]
+        board = BoardState('4p 0p 7p 8p 9p 2s 3s 4s 5s 6s 7s 1z 1z 2s'.split(), player_count=3)
+        session.round.observe(board)
+        session.planner.observe(board)
+        advice = recommend_discards(board)
+        cut = next(c for c in advice.candidates if c.code == '2s')
+        cut.policy_probability = 1.
+        session._remember_decision(board, advice, Action('riichi', '2s'))
+        session._finish_decision(confirmed=True)
+        board.rivers[0].append(board.hand.pop())
+        board.riichi[0] = True
+        rec = RecognitionResult(board, 'cat', seat_positions=(0, 1, 3))
+        for melds, total in (([], 8), ([['6p'] * 4, ['6z'] * 3], 4)):
+            board.melds[2] = melds
+            page.update(session, '等待摸牌', (None, rec, recommend_discards(board), 100))
+            self.assertIn(f'当前进张 {total} 枚', page.detail['text'])
+            self.assertIn('当时进张 8 枚', page.previous_label['text'])
+            self.assertIn('当时进张 8 枚', page.previous_expectation['text'])
+        self.assertIn('三筒×4', page.current_expectation['text'])
+        self.assertIn('六筒×0', page.current_expectation['text'])
+        self.assertIn('2副露', page.table['text'])
         self.target.click.assert_not_called()
 
     def test_expectation_distinguishes_missing_samples_and_zero_completions(self):

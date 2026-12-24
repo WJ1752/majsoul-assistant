@@ -46,9 +46,22 @@ def validate_match(result, n, registered, path):
     return rate_verdict(result, n)
 
 
-def validate_release(result, training, n, path):
+def validate_runtime(schedule, vision=None):
+    """The simulator supplies BoardState directly. Only the pixel reader can have a separate release."""
+    recorded = schedule['files']
+    current = actor_files()
+    if vision is not None:
+        # Bind both versions explicitly. Do not let the manifest select which
+        # files may differ, or change the evidence for the scheduled matches.
+        require(vision == dict(assessment_sha256=recorded['board_recognizer.py'],
+                               desktop_sha256=current.pop('board_recognizer.py')),
+                'Changed desktop vision code or assessment baseline')
+    require(current.items() <= recorded.items(), 'Changed desktop inference code')
+
+
+def validate_release(result, training, n, path, *, vision=None):
     checks = validate_match(result, n, MATCHES[n], path)
-    require(actor_files().items() <= result['schedule']['files'].items(), 'Changed desktop inference code')
+    validate_runtime(result['schedule'], vision)
     require(all(result[k] == v for k,v in checks.items()) and checks['point_estimate_pass']
             and checks['lower_bound_pass'], f'{n}p below {TARGETS[n]:.0%} offline gate')
     source = training['source']['schedule']
@@ -72,17 +85,18 @@ def validate_release(result, training, n, path):
             and result['live_status'] == 'pending', 'Mismatched model, training or evaluation records')
     if n == 4:
         validate_match(result['cross_check'], n, CROSS, path)
+        validate_runtime(result['cross_check']['schedule'], vision)
         replay = result['throne_replay']
         require(replay['completed'] == replay['requested'] == 256 and not replay['errors']
                 and not replay['illegal'] and not replay['illegal_candidates']
                 and replay['metrics']['discard']['count'] > 0, 'Incomplete four-player throne replay')
 
 
-def entry(n, folder):
+def entry(n, folder, *, vision=None):
     path = folder/f'actor{n}.safetensors'
     train = folder/f'training{n}.json'
     report = folder/f'assessment{n}.json'
-    validate_release(json.loads(report.read_bytes()), json.loads(train.read_bytes()), n, path)
+    validate_release(json.loads(report.read_bytes()), json.loads(train.read_bytes()), n, path, vision=vision)
     return dict(sha256=digest(path), training_sha256=digest(train), assessment_sha256=digest(report))
 
 
@@ -92,7 +106,8 @@ def verify_actors(folder=ACTORS):
             'Missing or changed Miai Model License')
     for n in (3,4):
         verified_path(n, folder)
-        require(manifest['actors'][str(n)] == entry(n, folder), 'Changed release evidence')
+        expected = entry(n, folder, vision=manifest.get('vision'))
+        require(manifest['actors'][str(n)] == expected, 'Changed release evidence')
 
 
 def grade(folder, path, n, registered):
@@ -103,7 +118,7 @@ def grade(folder, path, n, registered):
     expected = {'hakugin':SHA256, 's42':S42Opponent.SHA256, 'mortal':MORTAL_HASH}
     rival = registered[2]
     require(s['files'][str(model_path(rival,n))] == expected[rival], 'Unexpected opponent model')
-    require(actor_files().items() <= s['files'].items(), 'Changed desktop inference code')
+    validate_runtime(s)
     result.update(validate_match(result, n, registered, path))
     return result, games
 

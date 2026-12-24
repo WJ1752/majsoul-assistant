@@ -18,6 +18,23 @@ from selfplay import T
 
 
 class ScreenPolicy(unittest.TestCase):
+    def test_vision_release_binds_both_versions_and_keeps_inference_checks(self):
+        from certify_actors import validate_runtime
+        schedule = {'files': {'board_recognizer.py': 'original', 'screen_actor.py': 'policy'}}
+        vision = dict(assessment_sha256='original', desktop_sha256='updated')
+        live = {'board_recognizer.py': 'updated', 'screen_actor.py': 'policy'}
+        with patch('certify_actors.actor_files', side_effect=live.copy):
+            validate_runtime(schedule, vision)
+            with self.assertRaises(ValueError):
+                validate_runtime(schedule)
+            with self.assertRaises(ValueError):
+                validate_runtime(schedule, dict(vision, assessment_sha256='other'))
+            with self.assertRaises(ValueError):
+                validate_runtime(schedule, dict(vision, desktop_sha256='other'))
+            live['screen_actor.py'] = 'other'
+            with self.assertRaises(ValueError):
+                validate_runtime(schedule, vision)
+
     def test_verify_both_files_and_detect_changed_weights(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
