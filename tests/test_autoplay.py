@@ -926,6 +926,36 @@ class Replay(unittest.TestCase):
         self.assertEqual(self.session.review.events[-1]['board']['rivers'][1], ['9m'])
         self.click.assert_not_called()
 
+    def test_lone_skip_on_added_kan_never_clicks_and_reports_delay(self):
+        board = make_board('0p 7p 9p 6s 6s 7s 8s 9s 6z 6z 1z', players=3, groups=['1z 1z 1z'])
+        self.show(board, 'skip')
+        self.assertNotIn('接手', self.tick())
+        self.assertIn('请接手', self.tick(1.6))
+        self.click.assert_not_called()
+        self.show(board, 'kan', 'skip')
+        self.tick()
+        self.click.assert_called_once()
+
+    def test_deal_and_result_fragments_do_not_request_takeover(self):
+        self.show(make_board('1z'))
+        self.tick()
+        self.tick(2.1)
+        self.show(make_board('1p 2p 3p 4p 5p 6p 7p 8p'))
+        self.assertNotIn('接手', self.tick(1.5))
+        self.show(make_board(TENPAI))
+        self.tick(2.1)
+        self.show(make_board('1z', groups=['3z 3z 3z']))
+        for step in (.5, 2.1, 2.1, 2.1):
+            self.assertIn('等待手牌稳定', self.tick(step))
+            self.assertEqual(self.session.waiting_hand, tuple(TENPAI.split()))
+        self.assertEqual(self.session.round.number, 1)
+        self.click.assert_not_called()
+
+        # A plausible hand with a persistently missing group still needs help.
+        self.show(make_board(SANMA_OPEN, players=3))
+        self.assertNotIn('接手', self.tick())
+        self.assertIn('接手', self.tick(3.1))
+
     def test_focus_loss_is_not_elapsed_settlement_time(self):
         self.show(make_board(TENPAI))
         self.tick()

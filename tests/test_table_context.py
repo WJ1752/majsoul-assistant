@@ -7,9 +7,64 @@ import table_context as tc
 from hand_rules import Rules
 from autoplay import counts
 from mahjong_engine import BoardState, _estimate_hand_value
+from match_state import RoundTracker
 
 
 class TableContextTests(unittest.TestCase):
+    def test_riichi_cut_in_hides_river_on_north_draw(self):
+        tracker = RoundTracker()
+        board = BoardState('1p 2p 3p 5p 6p 7p 9p 9p 5z 5z'.split(), player_count=3)
+        board.melds[0] = [['3z'] * 3]
+        river = '1m 6z 2z 2s 1z 5p 9m 8s'.split()
+        board.rivers[2] = river
+        tracker.observe(board)
+        board.hand.append('4z')
+        board.rivers[2] = river[:5]
+        self.assertTrue(tracker.obscured(board))
+        board.rivers[2] = river + ['6s']
+        self.assertFalse(tracker.obscured(board))
+
+    def test_cut_in_and_open_riichi(self):
+        tracker = RoundTracker()
+        board = BoardState([], player_count=3)
+        board.melds[0] = [['3z'] * 3]
+        board.riichi[0] = True
+        tracker.observe(board)
+        self.assertFalse(board.riichi[0])
+        board.player_count = 4
+        self.assertTrue(tracker.obscured(board))
+        board.player_count = 3
+        board.rivers[2] = ['5z'] * 13
+        self.assertTrue(tracker.obscured(board))
+
+    def test_confirmed_kita_survives_prompts_until_round_reset(self):
+        tracker = RoundTracker()
+        board = BoardState([], player_count=3)
+        for count in (2, 2, 1, 1):
+            board.kita[0] = count
+            tracker.observe(board)
+            self.assertEqual(board.kita[0], 2)
+        board.hand = ['4z'] * 3
+        board.kita[0] = 1
+        tracker.observe(board)
+        self.assertEqual(board.kita[0], 1)
+        tracker.active = False
+        board.hand = []
+        board.kita[0] = 0
+        tracker.observe(board)
+        self.assertEqual(board.kita[0], 0)
+
+    def test_retry_dimmed_scores_requires_unique_total(self):
+        cells = [[4, 3, 0, 0, 0], [2, 2, 3, 0, 0], [3, 0, 2, 0, 0]]
+        for first, expected in [([], [43000, 22300, 39700]), ([5, 2, 5, 0, 0], [])]:
+            reads = []
+            with (patch.object(tc, '_score_digits', side_effect=cells),
+                  patch.object(tc, '_score_ink', return_value=None),
+                  patch.object(tc, '_dimmed_digits', side_effect=[first, [], [3, 9, 7, 0, 0]]),
+                  patch.object(tc, '_read', side_effect=lambda a, *args: a)):
+                self.assertEqual(tc._read_scores(self.table(), range(3), 0, reads), expected)
+            self.assertEqual(reads, [43000, 22300, 30200])
+
     def test_rounds(self):
         for players in (3, 4):
             self.assertEqual(tc.rounds_left(players, 0, 0, players), 0)

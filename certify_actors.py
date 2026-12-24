@@ -18,7 +18,7 @@ SELF_PLAY = {3:(3200000,510), 4:(3100000,512)}
 MATCHES = {3:(4200000,1536,'hakugin'), 4:(4100000,1536,'mortal')}
 CROSS = (4300000,256,'s42')
 VISION_FILES = ('board_recognizer.py', 'action_recognizer.py', 'table_context.py',
-                'autoplay_session.py', 'main_app.py')
+                'autoplay_session.py', 'match_state.py', 'main_app.py')
 
 
 def settlement_files():

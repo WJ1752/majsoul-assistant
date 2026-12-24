@@ -196,8 +196,10 @@ class AutoplaySession:
         self.coverage_cache = None
         self.scores = ()
         self.recognition = self.meld_history = self.invalid_since = None
+        self.lone_skip = None
 
     def _reset_round(self):
+        self.lone_skip = None
         self.meld_history = self.invalid_since = None
         self.current_record = self.previous_record = None
         self.waiting_hand = ()
@@ -452,6 +454,7 @@ class AutoplaySession:
         start = monotonic()
         frame = grab()
         if frame is None:
+            self.lone_skip = None
             self.pending = self.selection = self.preview_key = self.coverage_cache = None
             self.round.seen()  # time out of focus is not evidence of a settlement
             self.prompts = ()
@@ -463,6 +466,8 @@ class AutoplaySession:
             return self._settle(page, frame, grab, click)
         hits = self.detector.buttons(frame)
         buttons = set(hits)
+        if buttons != {'skip'}:
+            self.lone_skip = None
         self.prompts = tuple(sorted(buttons))
         if self.selection and 'back' in buttons:
             if start - self.selection.start > 6 or self.selection.shape != frame.shape:
@@ -511,6 +516,11 @@ class AutoplaySession:
         if not buttons and len(hand) % 3 != 2 and not (call and hand):
             if len(hand) % 3 == 1:
                 if not audit:
+                    # A partial hand during a transition must not replace the
+                    # last verified waiting hand used to confirm the next draw.
+                    if (not self.pending and not self.discard_attempt and
+                            (not self.round.active or len(hand) < len(self.round.last_hand) - 1)):
+                        return '等待手牌稳定'
                     return self._waiting_for_draw(boxes, theme, grab)
             else:
                 if not hand and self.round.number and not self.round.active:
@@ -546,12 +556,20 @@ class AutoplaySession:
                 self.recognition.update(expected_hand_count=len(history.hand)-2,
                                         expected_meld_count=len(history.melds[0])+1)
             if not restored:
+                # Background scans have no prompt or discard to act on. Deal
+                # and result animations often leave just one visible tile.
+                if (audit and max(len(hand), len(board.hand)) <= 4 and len(board.melds[0]) <= 1
+                        and (not self.round.active or len(self.round.last_hand) >= 10)):
+                    self.invalid_since = None
+                    return '等待手牌稳定'
                 if start - self.invalid_since >= 3:
                     return '手牌或副露持续未确认，请接手，正在复核'
                 return '手牌或副露未确认，暂不操作'
             board = restored
             rec = replace(rec, board=board)
         self.invalid_since = None
+        if not buttons.intersection({'tsumo', 'ron'}) and self.round.obscured(board):
+            return '牌桌被遮挡，等待复核'
         # Riichi effects can obscure most of our river for one background scan.
         # Suppress that snapshot, but never delay an actionable prompt or draw.
         if (audit and not self.recheck_river and board.riichi[0] and self.round.rivers
@@ -559,6 +577,9 @@ class AutoplaySession:
             self.recheck_river = True
             return '立直后牌河暂不完整，等待复核'
         self.recheck_river = False
+        # Compare fresh scans before applying history. A prompt can hide
+        # the same North tile on both scans.
+        raw_table = table_key(board)
         if self.round.observe(board):
             self._reset_round()
             call = None
@@ -628,6 +649,14 @@ class AutoplaySession:
             return '等待确认按钮结果，请接手'
         if button and not buttons and not self.pending and button.action.kind in ('kan', 'kita'):
             return '补牌未确认，请接手'
+        if buttons == {'skip'}:
+            # Keep the first analysis for review, then rescan quickly. Never
+            # infer the missing action from the hand.
+            if self.lone_skip and self.lone_skip[0] == hand:
+                if start - self.lone_skip[1] >= 1.5:
+                    return '持续只识别到跳过，请接手，正在复核'
+                return '等待可确认的操作'
+            self.lone_skip = (hand, start)
         advice = recommend_discards(effective)
         self.last_board_key = board_key
         if self.actor is None and self.settings.strategy == '智能推演':
@@ -731,7 +760,7 @@ class AutoplaySession:
             # The same prompts can reappear on another player's discard.
             latest = self.recognizer.recognize_frames([fresh], theme_pref=self.theme,
                 mode_pref=mode, hint_theme=rec.detected_theme)
-            if table_key(latest.board) != board_key[1] or not _same_hand(checked, latest.hand_boxes):
+            if table_key(latest.board) != raw_table or not _same_hand(checked, latest.hand_boxes):
                 return '牌桌有变化，已取消重试' if retry else '牌桌有变化，已取消鸣牌'
             fresh = grab()
             if fresh is None or fresh.shape != frame.shape:

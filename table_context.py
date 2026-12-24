@@ -48,16 +48,24 @@ def _read(a, family, threshold=.56, margin=.045):
     return None
 
 
-def _score_digits(center, seat):
+def _score_ink(center, seat):
     r, g, b = np.rot90(center, -seat)[153:211, 80:182].astype(np.float32).transpose(2, 0, 1)
     # Select a band of thin yellow strokes. The much wider turn light is nearby.
-    ink = np.clip(np.minimum((r-b-7)/88, (g-75)/120), 0, 1)
+    return np.clip(np.minimum((r-b-7)/88, (g-75)/120), 0, 1)
+
+
+def _dimmed_digits(ink):
+    return _split_digits(np.minimum(ink * 1.35, 1.))
+
+
+def _score_digits(center, seat):
+    ink = _score_ink(center, seat)
     cells = _split_digits(ink)
     if cells:
         return cells
     # Dimmed digits can lose the upper and lower strokes of their band.
     # Keep the same geometry and template thresholds on the second pass.
-    return _split_digits(np.minimum(ink * 1.35, 1.))
+    return _dimmed_digits(ink)
 
 
 def _split_digits(ink):
@@ -291,4 +299,10 @@ def _read_scores(center, seats, sticks, reads=None):
         reads.extend(values[0] if len(values) == 1 else None for values in options)
     target = score_target(len(seats), sticks)
     matches = [scores for scores in product(*options) if sum(scores) == target]
+    if not matches and sticks is not None and center is not None:
+        # A dim score can pass the band check but still lose digit strokes.
+        # Preserve the independent reads and require one unique supported total.
+        combined = [set(values).union(_seat_scores(_dimmed_digits(_score_ink(center, seat)), True))
+                    for values, seat in zip(options, seats)]
+        matches = [scores for scores in product(*combined) if sum(scores) == target]
     return list(matches[0]) if len(matches) == 1 else []
