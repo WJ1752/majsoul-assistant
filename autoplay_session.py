@@ -9,11 +9,12 @@ from typing import Callable
 import numpy as np
 from adaptive import Planner
 from match_state import RoundTracker
+from table_context import ScoreTracker
 
 from action_recognizer import ActionRecognizer, center, discard_box, picker_point
 from autoplay import Action, Settings, compatible_buttons, decide, offered_tile, valid_hand
 from board_recognizer import BoardRecognizer, RecognitionResult
-from mahjong_engine import CandidateEval, code_to_34, recommend_discards
+from mahjong_engine import CandidateEval, build_visible34, code_to_34, recommend_discards
 from review_export import ReviewExport
 from overlay import markers
 
@@ -114,6 +115,31 @@ def _confirmed_call(pending, board):
     return Action(pending.action.kind, consume=tuple(used.elements()), called=called)
 
 
+def _restore_melds(before, board, call):
+    """Reuse only previously seen groups. A new call must itself be visible."""
+    if (not before or not before.melds[0] or not board.melds[0]
+            or before.player_count != board.player_count
+            or (before.round_label and board.round_label and before.round_label != board.round_label)
+            or (before.seat_wind and board.seat_wind and before.seat_wind != board.seat_wind)
+            or (before.wall_remaining is not None and board.wall_remaining is not None
+                and board.wall_remaining > before.wall_remaining)):
+        return None
+    old = {tuple(sorted(g)) for g in before.melds[0]}
+    seen = [tuple(sorted(g)) for g in board.melds[0]]
+    added = [g for g in board.melds[0] if tuple(sorted(g)) not in old]
+    if len(set(seen)) != len(seen) or len(added) != int(bool(call)):
+        return None
+    groups = before.melds[0] + added
+    if len(groups) <= len(seen):
+        return None
+    restored = replace(board, melds=[groups, *board.melds[1:]], concealed_kans=before.concealed_kans)
+    if not valid_hand(restored) or max(build_visible34(restored, clamp=False)) > 4:
+        return None
+    if call and not _confirmed_call(call, restored):
+        return None
+    return restored
+
+
 class AutoplaySession:
     def __init__(self, recognizer: BoardRecognizer, settings: Settings,
                   theme='auto', mode='auto', burst=True, planner=None):
@@ -133,6 +159,7 @@ class AutoplaySession:
         self.clicks = self.retries = 0
         self.prompts = ()
         self.round = RoundTracker()
+        self.score_tracker = ScoreTracker()
         self.prior_round = None
         self.replacement_hand = None
         self.planner = planner or Planner()
@@ -153,8 +180,10 @@ class AutoplaySession:
         self.preview_key = None
         self.coverage_cache = None
         self.scores = ()
+        self.recognition = self.meld_history = self.invalid_since = None
 
     def _reset_round(self):
+        self.meld_history = self.invalid_since = None
         self.current_record = self.previous_record = None
         self.waiting_hand = ()
         self.pending = self.last_key = self.button_attempt = self.discard_attempt = None
@@ -333,6 +362,7 @@ class AutoplaySession:
         return message
 
     def tick(self, grab: Callable[[], np.ndarray | None], click: Callable[[tuple[int, int]], bool]) -> str:
+        self.recognition = None
         self.decision = self.confirmed = None
         self.input_status = 'withheld'
         message = self._tick(grab, click)
@@ -369,9 +399,10 @@ class AutoplaySession:
                 return '立直切牌已过期，请接手'
             result = self._follow_up(self.selection, frame, buttons, grab, click)
             return result or '立直画面变化，请接手'
-        if self.pending and start - self.pending.start > 6:
+        call = self.pending if self.pending and self.pending.action.kind in ('chi', 'pon') else None
+        if self.pending and not call and start - self.pending.start > 6:
             self.pending = None
-        if self.pending:
+        if self.pending and start - self.pending.start <= 6:
             if 'back' in buttons and self.pending.action.kind in ('riichi', 'pon', 'chi', 'kan'):
                 self.button_attempt = None
             result = self._follow_up(self.pending, frame, buttons, grab, click)
@@ -384,6 +415,7 @@ class AutoplaySession:
         hand = tuple(b.label for b in boxes)
         if not hand and self.round.missing(start):
             self._reset_round()
+            call = None
         # The results animation can briefly reveal the previous board, even
         # with a dimmed scoreboard. Do not act or count that hand twice.
         if self.round.number and not self.round.active and hand == self.round.last_hand:
@@ -401,7 +433,7 @@ class AutoplaySession:
                 return f'未确认{attempt.action.label}结果，请接手'
         audit = (len(hand) % 3 == 1 and not buttons and not self.pending and
                  not self.discard_attempt and start - self.last_scan >= 2.)
-        if not buttons and len(hand) % 3 != 2:
+        if not buttons and len(hand) % 3 != 2 and not (call and hand):
             if len(hand) % 3 == 1:
                 if not audit:
                     return self._waiting_for_draw(boxes, theme, grab)
@@ -426,8 +458,25 @@ class AutoplaySession:
         rec = self.recognizer.recognize_frames(frames, theme_pref=self.theme, mode_pref=mode, hint_theme=theme)
         board = rec.board
         self.last_scan = start
-        if not valid_hand(board) or not _same_hand(boxes, rec.hand_boxes):
-            return '手牌或副露未确认，暂不操作'
+        stable = _same_hand(boxes, rec.hand_boxes)
+        if not valid_hand(board) or not stable:
+            if self.invalid_since is None:
+                self.invalid_since = call.start if call else start
+            history = call.rec.board if call else self.meld_history
+            restored = _restore_melds(history, board, call) if stable and (call or not self.pending) else None
+            self.recognition = dict(hand_count=len(board.hand), meld_count=len(board.melds[0]),
+                                    failure_reason='invalid_hand_or_meld' if stable else 'hand_changed',
+                                    recovered=restored is not None)
+            if call:
+                self.recognition.update(expected_hand_count=len(history.hand)-2,
+                                        expected_meld_count=len(history.melds[0])+1)
+            if not restored:
+                if start - self.invalid_since >= 3:
+                    return '手牌或副露持续未确认，请接手，正在复核'
+                return '手牌或副露未确认，暂不操作'
+            board = restored
+            rec = replace(rec, board=board)
+        self.invalid_since = None
         # Riichi effects can obscure most of our river for one background scan.
         # Suppress that snapshot, but never delay an actionable prompt or draw.
         if (audit and not self.recheck_river and board.riichi[0] and self.round.rivers
@@ -437,15 +486,33 @@ class AutoplaySession:
         self.recheck_river = False
         if self.round.observe(board):
             self._reset_round()
+            call = None
         buttons = compatible_buttons(board, buttons)
         drawing = len(hand) % 3 == 2
+        if call:
+            # Do not mistake one missed face for a manual or timed discard.
+            before = call.rec.board
+            river = before.rivers[0]
+            advanced = (len(board.rivers[0]) > len(river) and board.rivers[0][:len(river)] == river)
+            missed = (start - call.start > 6 and board.melds[0] == before.melds[0]
+                      and any(len(now) > len(old) and now[:len(old)] == old
+                              for now, old in zip(board.rivers[1:], before.rivers[1:])))
+            if advanced or missed:
+                self.pending = self.button_attempt = None
+            elif not drawing and not buttons and start - call.start >= 3:
+                return '鸣牌结果未确认，请接手，正在复核'
+        if not self.pending:
+            self.meld_history = board if board.melds[0] else None
         board_key = (hand, table_key(board))
         self._carry_round(board)
         self.planner.observe(board)
+        round_id = (self.round.number, self.planner.round_label, self.planner.seat_wind)
+        scores = self.score_tracker.observe(board, round_id, self.planner.match.scores)
+        self.planner.match = replace(self.planner.match, scores=scores)
         # Apply reliable context to hand rules without changing the raw export.
         effective = replace(board, round_label=board.round_label or self.planner.round_label,
                             seat_wind=board.seat_wind or self.planner.seat_wind,
-                            scores=board.scores or list(self.planner.match.scores))
+                            scores=list(scores))
         button = self.button_attempt
         if button and (button.key[0] != hand or board.kita[0] > button.board_key[3][0] or
                        any(len(now) > len(old) and now[:len(old)] == old
@@ -504,8 +571,11 @@ class AutoplaySession:
             if self.pending.action.kind in ('chi', 'pon'):
                 previous = _confirmed_call(self.pending, board)
                 if previous is None:
+                    if start - self.pending.start >= 3:
+                        return '鸣牌后的手牌未确认，请接手，正在复核'
                     return '鸣牌后的手牌未确认，暂不操作'
                 self.confirmed = previous
+                self.meld_history = board
             elif self.pending.action.kind == 'kan':
                 old_kans = sum(len(g) == 4 for g in self.pending.rec.board.melds[0])
                 if sum(len(g) == 4 for g in board.melds[0]) != old_kans + 1:

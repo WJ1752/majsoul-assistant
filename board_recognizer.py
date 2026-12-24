@@ -1553,6 +1553,18 @@ class BoardRecognizer:
         return tiles, riichi, boxes
 
     @staticmethod
+    def _self_meld_roi(hand_size: int) -> Tuple[int, int, int, int, int]:
+        # Calls grow leftwards. Four sideways calls plus the right margin
+        # already exceed the usual 510 px strip, even without a kan.
+        left = 620
+        if hand_size in (1, 2, 4, 5):
+            groups = (14 - hand_size) // 3
+            # Allow a sideways tile and three upright tiles per open kan.
+            width = groups * (3 * BEV_TILE_W + BEV_TILE_H + 6)
+            left = min(left, 1130 - 72 - round(width))
+        return left, 1015, 1130, 1150, 0
+
+    @staticmethod
     def _split_melds(strip: List[DetectedBox]) -> List[Tuple[List[str], List[DetectedBox]]]:
         """Partition a player-local strip into whole calls, oldest (rightmost) first."""
         bottoms = [b.box[3] for b in strip if not b.is_back]
@@ -2028,7 +2040,7 @@ class BoardRecognizer:
         ]
 
         meld_rois = [
-            (620, 1015, 1130, 1150, 0),  # 0: self melds (bottom-right)
+            self._self_meld_roi(len(hand_boxes)),
             (1015, 210, 1145, 720, 3),   # 1: right melds (top-right)
             (150, 195, 660, 325, 2),     # 2: top melds (top-left)
             (140, 560, 275, 1090, 1),    # 3: left melds (bottom-left)

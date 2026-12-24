@@ -620,6 +620,42 @@ class Replay(unittest.TestCase):
         self.tick()
         self.assertEqual(self.click.call_count, 2)
 
+    def test_third_pon_waits_for_visible_call_and_restores_missing_old_group(self):
+        from autoplay_session import Pending
+        groups = ['5p 4p 6p', '4m 2m 3m']
+        before = make_board('7m 2p 2p 8p 8p 9p 5z', groups=groups, offered='8p')
+        action = Action('pon', consume=('8p', '8p'), called='8p')
+        self.session.pending = Pending(action, RecognitionResult(before, 'default'), self.frame.shape, 10.)
+        # A single dropped face must not route the session to the fast waiting loop.
+        self.show(make_board('7m 2p 2p 9p', groups=groups))
+        self.assertIn('接手', self.tick(3.1))
+        self.assertEqual(self.session.phase, '需接手')
+        self.show(make_board('7m 2p 2p 9p 5z', groups=groups))
+        self.assertIn('接手', self.tick(3.1))
+        self.click.assert_not_called()
+        partial = make_board('7m 2p 2p 9p 5z', groups=[groups[1], '8p 8p 8p'])
+        self.show(partial)
+        self.assertIn('已点击 · 切', self.tick())
+        self.assertTrue(self.session.recognition['recovered'])
+        self.assertEqual(self.session.confirmed, action)
+        self.assertEqual(len(partial.melds[0]), 2)
+        self.tick()
+        self.click.assert_called_once()
+
+    def test_fourth_pon_rejects_conflicting_then_accepts_visible_group(self):
+        from autoplay_session import Pending
+        groups = ['5p 4p 6p', '4m 2m 3m', '8p 8p 8p']
+        before = make_board('7m 2p 2p 9p', groups=groups, offered='2p')
+        action = Action('pon', consume=('2p', '2p'), called='2p')
+        self.session.pending = Pending(action, RecognitionResult(before, 'default'), self.frame.shape, 10.)
+        self.show(make_board('7m 9p', groups=[groups[0], '2p 3p 4p']))
+        self.tick()
+        self.click.assert_not_called()
+        self.show(make_board('7m 9p', groups=[groups[0], '2p 2p 2p']))
+        self.tick()
+        self.assertEqual(self.session.confirmed, action)
+        self.click.assert_called_once()
+
     def test_declined_kita_then_normal_discard(self):
         board = make_board('1m 9m 1p 9p 1s 9s 1z 2z 3z 4z 5z 6z 7z 2s', players=3)
         self.show(board, 'kita', 'riichi', 'skip')

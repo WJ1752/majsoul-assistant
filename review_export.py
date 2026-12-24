@@ -33,6 +33,7 @@ class ReviewExport:
             'tiles': 'm万 p筒 s索 z字，0为赤五，1z至7z依次为东南西北白发中。',
             'opponent_risks': '按对手拆分。seat 为相对座位，danger 为危险度，source 为 ron3-selfplay-v1 或 ron4-v1 时 exposure 为对应模型预测的对该家放铳概率，rule 时为规则权重，ron_points 为放铳给该家时的估点，模型判定无风险时置零。loss 为两者乘积。均为预测，不能作为实际输赢标签。',
             'seats': '从自家起按出牌顺序排列，只读 player_count 个座位。board 为本帧读数，match 会沿用本局上次可靠读数。remaining 为距 All Last 局数，-1 表示未知。',
+            'score_source': 'frame 单帧校验，consensus 多帧一致，inferred 按总分推算一席，history 本局沿用，unknown 未确认。board.score_reads 为分席读数，空值表示未识别。',
             'events': '按时间记录变化。board_id 指最近一次识别快照。coverage 为牌面覆盖，preview 为预演，withheld 为未执行，cancelled 为点击取消。sent 和 retry 只表示已发送输入，confirmed 才是后续观察确认。可能漏帧，无法推断暗牌或未记录的结果。',
             'scores': 'shanten 牌形向听，ukeire 同向听下有役进张，route_shanten 有役路线向听（99 表示未找到），route_ukeire 有役路线进张，danger 为危险度，deal_in_points 为按各家风险加权的放铳损失估值（点，预测依据见 source），est_points 为自己估点，adaptive_score 为推演分（非概率）。forecast 为自摸进展评分，非胜率。forecast_depth 为每组最多自摸巡数，forecast_samples 为所有候选共同完成的组数。plan 为空时未用智能评分。候选未过滤立直、食替等限制，以 decision 为准。',
             'feedback': '如证据充分，可另附以下格式 JSON，仅调整有证据支持的项。正数增强偏好，单次每项 -1 至 1。',
@@ -44,6 +45,8 @@ class ReviewExport:
         confirmed = session.confirmed
         key = (session.round.number, session.phase, session.prompts, session.clicks,
                message, session.last_board_key, action, confirmed, session.input_status, session.planner.aggression)
+        recognition = getattr(session, 'recognition', None)
+        key += (recognition, session.planner.match.scores)
         if key == self.previous:
             return
         self.previous = key
@@ -51,6 +54,8 @@ class ReviewExport:
         event = dict(id=seq, at=_now(), round=session.round.number, phase=session.phase,
                      aggression=session.planner.aggression,
                      prompts=session.prompts, message=message, clicks=session.clicks, retries=session.retries)
+        if recognition:
+            event['recognition'] = recognition
         if action:
             event['decision'] = asdict(action)
             event['input'] = session.input_status
@@ -59,6 +64,7 @@ class ReviewExport:
         if session.analysis:
             _, rec, advice, ms = session.analysis
             self.board_id = seq
+            event['score_source'] = session.score_tracker.source
             event.update(board=asdict(rec.board), confidence=round(float(rec.avg_confidence), 3),
                          threat=round(session.planner.threat, 3),
                          match=asdict(session.planner.match), analysis_ms=round(ms),

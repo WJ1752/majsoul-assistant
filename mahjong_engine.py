@@ -444,6 +444,8 @@ class BoardState:
     called_discards: List[List[str]] = field(default_factory=lambda: [[], [], [], []])
     honba: int = 0
     riichi_sticks: int = 0
+    score_reads: List[Optional[int]] = field(default_factory=list)
+    score_sticks: Optional[int] = None  # None distinguishes an unread counter from zero
 
     def river_history(self, seat: int) -> List[str]:
         """All discards for safety checks. Calls do not preserve their original positions."""
@@ -552,7 +554,7 @@ class RecommendationResult:
     current_points: int = 0
 
 
-def build_visible34(board: BoardState) -> List[int]:
+def build_visible34(board: BoardState, *, clamp=True) -> List[int]:
     vis = [0] * 34
     for c in board.hand:
         vis[code_to_34(c)] += 1
@@ -567,7 +569,7 @@ def build_visible34(board: BoardState) -> List[int]:
                 vis[code_to_34(c)] += 1
     for k_cnt in board.kita:
         vis[30] += max(0, int(k_cnt))  # 30 = 4z (北)
-    return [min(4, x) for x in vis]
+    return [min(4, x) for x in vis] if clamp else vis
 
 
 def _single_opponent_danger(

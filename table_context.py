@@ -1,5 +1,7 @@
 """Read the public scoreboard from the same rectified image as the rivers."""
+from collections import Counter, deque
 from functools import lru_cache
+from itertools import product
 from pathlib import Path
 import sys
 
@@ -50,6 +52,15 @@ def _score_digits(center, seat):
     r, g, b = np.rot90(center, -seat)[153:211, 80:182].astype(np.float32).transpose(2, 0, 1)
     # Select a band of thin yellow strokes. The much wider turn light is nearby.
     ink = np.clip(np.minimum((r-b-7)/88, (g-75)/120), 0, 1)
+    cells = _split_digits(ink)
+    if cells:
+        return cells
+    # Dimmed digits can lose the upper and lower strokes of their band.
+    # Keep the same geometry and template thresholds on the second pass.
+    return _split_digits(np.minimum(ink * 1.35, 1.))
+
+
+def _split_digits(ink):
     rows = (ink > .31).sum(axis=1)
     good = np.where((rows >= 3) & (rows < 50))[0]
     bands = np.split(good, np.where(np.diff(good) > 1)[0]+1)
@@ -159,11 +170,11 @@ def read_context(frame, bev, seats):
     center = _scoreboard(bev)
     dealer = _dealer_seat(center, seats)
     top, wall = _center_text(center)
-    if not top or dealer is None or len(seats) not in (3, 4) or seats[0] != 0:
+    if dealer is None or len(seats) not in (3, 4) or seats[0] != 0:
         return {}
     mode, sticks = _format_and_sticks(frame)
-    wind = _read(top[0], 'wind', .61)
-    number = _read(top[1], 'round', .57)
+    wind = _read(top[0], 'wind', .61) if top else None
+    number = _read(top[1], 'round', .57) if top else None
     players = len(seats)
     left = rounds_left(players, mode, wind, number)
     # The empty position in sanma does not rotate through the winds.
@@ -177,40 +188,96 @@ def read_context(frame, bev, seats):
             tiles = 10*digits[0]+digits[1]
             if 0 <= tiles <= (55 if players == 3 else 70):
                 result['wall_remaining'] = tiles
-    scores = _read_scores(center, seats, sticks)
+    result['score_sticks'] = sticks
+    result['score_reads'] = []
+    scores = _read_scores(center, seats, sticks, result['score_reads'])
     if scores:
         result['scores'] = scores
     return result
 
 
-def _read_scores(center, seats, sticks):
-    """Resolve one ambiguous digit only when both the image and total support it."""
-    target = (105000 if len(seats) == 3 else 100000) - 1000 * (sticks or 0)
-    scores = []
-    widths = []
-    ambiguous = None
-    for seat in seats:
-        cells = _score_digits(center, seat)
-        if not cells:
-            return []
-        value = 0
-        for j, cell in enumerate(cells):
-            digit = _read(cell, 'digit')
-            if digit is None:
-                if ambiguous is not None or sticks is None:
-                    return []
-                ambiguous = (len(scores), 10**(len(cells)-j-1), _similarities(cell, 'digit'))
-                digit = 0
-            value = value * 10 + digit
-        scores.append(value)
-        widths.append(len(cells))
-    if ambiguous is not None:
-        index, scale, confidence = ambiguous
-        digit, remainder = divmod(target - sum(scores), scale)
-        if (remainder or not 0 <= digit <= 9 or confidence[digit] < .56
-                or confidence.max() - confidence[digit] > .045):
-            return []
-        scores[index] += digit * scale
-    if sum(scores) != target or any(v % 100 or len(str(v)) != w for v, w in zip(scores, widths)):
+def score_target(players, sticks):
+    return (105000 if players == 3 else 100000) - 1000 * (sticks or 0)
+
+
+class ScoreTracker:
+    """One vote per live observation, never per search branch or retry."""
+    def __init__(self):
+        self.frames = deque(maxlen=5)
+        self.key = self.sticks = None
+        self.source = 'unknown'
+
+    def observe(self, board, round_id, previous):
+        players, sticks = board.player_count, board.score_sticks
+        key = (round_id, players, tuple(board.riichi[:players]))
+        if key != self.key or (sticks is not None and self.sticks != sticks):
+            self.frames.clear()
+            if self.key is not None:
+                previous = ()
+            self.key, self.sticks = key, sticks
+        if board.scores:
+            self.frames.clear()
+            self.source = 'frame'
+            return tuple(board.scores)
+        reads = tuple(board.score_reads)
+        self.frames.append(reads if len(reads) == players else (None,) * players)
+        self.source = 'history' if previous else 'unknown'
+        if previous and not any(v is not None and v != old for v, old in zip(reads, previous)):
+            return previous
+        self.source = 'unknown'
+
+        scores = []
+        for column in zip(*self.frames):
+            votes = Counter(v for v in column if v is not None)
+            winner = votes.most_common(1)
+            if winner and winner[0][1] >= 2 and winner[0][1] * 2 > sum(votes.values()):
+                scores.append(winner[0][0])
+            elif votes:
+                return ()  # A split vote is not a missing seat.
+            else:
+                scores.append(None)
+        target = score_target(players, self.sticks)
+        if None in scores:
+            if sticks is None or scores.count(None) != 1:
+                return ()
+            missing = target - sum(v for v in scores if v is not None)
+            if missing < 0 or missing % 100:
+                return ()
+            scores[scores.index(None)] = missing
+            self.source = 'inferred'
+        elif sum(scores) == target:
+            self.source = 'consensus'
+        else:
+            return ()
+        return tuple(scores)
+
+
+def _seat_scores(cells, allow_ambiguous):
+    """Keep at most one visually ambiguous digit per seat."""
+    if not cells:
         return []
-    return scores
+    values = [0]
+    for cell in cells:
+        digit = _read(cell, 'digit')
+        if digit is None:
+            if not allow_ambiguous:
+                return []
+            allow_ambiguous = False
+            sim = _similarities(cell, 'digit')
+            digits = np.flatnonzero((sim >= .56) & (sim.max() - sim <= .045)).tolist()
+            if not 1 <= len(digits) <= 3:
+                return []
+        else:
+            digits = [digit]
+        values = [v * 10 + d for v in values for d in digits]
+    return [v for v in values if v % 100 == 0 and len(str(v)) == len(cells)]
+
+
+def _read_scores(center, seats, sticks, reads=None):
+    """Retain independent readings, but publish only a unique supported total."""
+    options = [_seat_scores(_score_digits(center, seat), sticks is not None) for seat in seats]
+    if reads is not None:
+        reads.extend(values[0] if len(values) == 1 else None for values in options)
+    target = score_target(len(seats), sticks)
+    matches = [scores for scores in product(*options) if sum(scores) == target]
+    return list(matches[0]) if len(matches) == 1 else []

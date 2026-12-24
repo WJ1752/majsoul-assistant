@@ -70,6 +70,62 @@ class TableContextTests(unittest.TestCase):
                   patch.object(tc, '_similarities', return_value=similarity)):
                 self.assertEqual(tc._read_scores(None, range(4), sticks), expected)
 
+    def test_partial_scores_survive_missing_round_text_and_unknown_sticks(self):
+        bev = self.table()
+        with (patch.object(tc, '_format_and_sticks', return_value=(None, None)),
+              patch.object(tc, '_score_digits', side_effect=[[3, 4, 0, 0, 0], [], [3, 6, 0, 0, 0]]),
+              patch.object(tc, '_read', side_effect=lambda a, *args: a)):
+            ctx = tc.read_context(bev, bev, (0, 2, 3))
+        self.assertEqual(ctx['score_reads'], [34000, None, 36000])
+        self.assertIsNone(ctx['score_sticks'])
+        self.assertNotIn('scores', ctx)
+        self.assertNotIn('round_label', ctx)
+
+    def test_ambiguous_seats_require_unique_total(self):
+        cells = [[2, None, 0, 0, 0]] * 2 + [[2, 5, 0, 0, 0]] * 2
+        similarity = np.zeros(10)
+        similarity[4:6] = [.68, .7]
+        for sticks, expected in [(0, [25000]*4), (1, [])]:
+            reads = []
+            with (patch.object(tc, '_score_digits', side_effect=cells),
+                  patch.object(tc, '_read', side_effect=lambda a, *args: a),
+                  patch.object(tc, '_similarities', return_value=similarity)):
+                self.assertEqual(tc._read_scores(None, range(4), sticks, reads), expected)
+            self.assertEqual(reads, [None, None, 25000, 25000])
+
+    def test_dimmed_score_band(self):
+        center = np.zeros((260, 260, 3), np.uint8)
+        center[175:190, 105:151] = (115, 108, 50)
+        self.assertEqual(len(tc._score_digits(center, 0)), 5)
+
+    def test_score_votes_and_round_boundary(self):
+        tracker = tc.ScoreTracker()
+        board = BoardState([], score_sticks=0)
+        for i in range(3):
+            board.score_reads = [32000, 23500, 18000, 26500]
+            board.score_reads[i] = None
+            result = tracker.observe(board, 1, ())
+        self.assertEqual(result, (32000, 23500, 18000, 26500))
+        self.assertEqual(tracker.source, 'consensus')
+        board.score_reads = []
+        self.assertEqual(tracker.observe(board, 1, result), result)
+        self.assertEqual(tracker.observe(board, 2, result), ())
+
+    def test_missing_seat_requires_known_sticks_and_stable_peers(self):
+        tracker = tc.ScoreTracker()
+        board = BoardState([], player_count=3, score_reads=[34000, None, 35000])
+        for _ in range(2):
+            self.assertFalse(tracker.observe(board, 1, ()))
+        board.score_sticks = 1
+        self.assertFalse(tracker.observe(board, 1, ()))
+        result = tracker.observe(board, 1, ())
+        self.assertEqual(result, (34000, 35000, 35000))
+        self.assertEqual(tracker.source, 'inferred')
+        board.riichi[2] = True
+        self.assertFalse(tracker.observe(board, 1, result))
+        board.score_sticks = 2
+        self.assertFalse(tracker.observe(board, 1, result))
+
     def test_wind_yaku(self):
         board = BoardState([], round_label='东1局', seat_wind='西')
         def wind_score():
