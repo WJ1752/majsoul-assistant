@@ -1,6 +1,7 @@
 """Single-page intelligent inference monitor."""
 import logging
 import os
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from logging.handlers import RotatingFileHandler
@@ -15,7 +16,7 @@ from placement_view import placement_text
 from review_view import show_review
 from strategy_view import CALL_PROMPTS, strategy_text
 from table_view import settlement_text, table_details
-from mahjong_engine import format_shanten
+from mahjong_engine import code_to_cn, format_shanten
 
 BG, PANEL, TEXT, MUTED = '#111720', '#1E2836', '#EDF4FC', '#A4B5C9'
 GREEN, BLUE, GOLD, RED = '#51E2BE', '#66C8FF', '#FFC875', '#FF7894'
@@ -103,6 +104,8 @@ class Dashboard:
         self.stance = self.calls = self.placement = self.settlement = ''
         self.public = '等待牌桌数据'
         self.options = []
+        self.option_record = None
+        self.snapshot = False
         self.draws = self.value = self.ready = '—'
         self.dora = self.gaps = '—'
 
@@ -110,6 +113,19 @@ class Dashboard:
         if self.pending:
             self.pending.cancel()
             self.pending = None
+
+    def _waiting_after_discard(self, hand):
+        """A quick hand check can arrive before the next full table scan."""
+        self._cancel_preview()
+        self.calls = ''
+        self.snapshot = True
+        self.hand = tuple(hand)
+        self.action = '等待摸牌'
+        before = Counter(self.previous.key[0])
+        after = Counter(self.hand)
+        removed = before - after
+        if after <= before and removed.total() == 1:
+            self.action = '已切' + code_to_cn(next(iter(removed)))
 
     def _strategy(self, board, advice, record, session):
         self._cancel_preview()
@@ -208,6 +224,7 @@ class Dashboard:
         finished = session.previous_record is not self.previous and session.current_record is None
         self.previous = session.previous_record
         if analysis:
+            self.snapshot = False
             _, rec, advice, ms = analysis
             b = rec.board
             self.metrics[2] = f'{ms:.0f} ms'
@@ -226,7 +243,12 @@ class Dashboard:
             if record and (session.decision != record.action or session.input_status == 'cancelled'):
                 record = None
             best = record.candidate if record and record.action.kind in ('discard', 'riichi') else None
-            self.options = candidate_rows(advice, record)
+            # Keep only the preceding discard's alternatives during passive
+            # table updates. Never reuse them as live risk or action inputs.
+            waiting = not record and len(b.hand) + 3 * len(b.melds[0]) == 13
+            if not (waiting and self.previous and self.option_record == self.previous.key):
+                self.options = candidate_rows(advice, record)
+                self.option_record = record.key if self.options else None
             self.draws, self.value, self.ready = hand_details(b, advice, record)
             seats, self.dora, self.gaps = table_details(b, match, best)
             self.placement = placement_text(b, match)
@@ -266,10 +288,14 @@ class Dashboard:
             self.context = ' · '.join(filter(None, info))
             if self.window:
                 self.render_hand()
+        elif finished and self.previous and self.previous.action.kind in ('discard', 'riichi'):
+            self._waiting_after_discard(session.waiting_hand)
+            if self.window:
+                self.render_hand()
         elif finished and self.previous:
             self.clear_details()
             self.hand = session.waiting_hand
-            self.action = '切牌已确认' if self.previous.status == '已确认' else '等待摸牌'
+            self.action = '等待摸牌'
             self.plan = '等待摸牌或操作提示'
             self.projection = '—'
             if self.window:
@@ -299,11 +325,15 @@ class Dashboard:
             for cell, value in zip(cells, values):
                 cell.configure(text=value)
         self.status.configure(text=self.live, fg=GOLD if ('接手' in self.live or '暂停' in self.live) else GREEN)
+        past = self.options and self.previous and self.option_record == self.previous.key and len(self.hand) % 3 == 1
+        self.option_title.configure(text='上一手候选切牌' if past else '候选切牌与有效进张')
+        self.table_title.configure(text='上一手牌桌与危险度' if self.snapshot else '牌桌与防守  ·  推荐牌危险度')
         self.target.configure(text=self.app.status_var.get())
         self.table.configure(text=self.public)
         self.context_label.configure(text=self.context)
         self.note.configure(text=self.hint)
-        self.current_expectation.configure(text=self.projection)
+        self.current_expectation.configure(text=('上一手 · ' if self.snapshot else '') + self.projection,
+                                           fg=GOLD if self.snapshot else MUTED)
         if self.options and not self.option_grid.winfo_manager():
             self.option_grid.pack(fill='x', pady=(2, 6), before=self.current_expectation)
         elif not self.options:
@@ -313,6 +343,12 @@ class Dashboard:
         elif not self.draw_label.winfo_manager():
             self.draw_label.pack(fill='x', pady=1, before=self.value_label)
         self.previous_label.configure(text=previous_decision(self.previous))
+        if self.previous and self.previous.action.kind in ('discard', 'riichi'):
+            self.previous_hand.configure(text='出牌前  ' + ' '.join(map(code_to_cn, self.previous.key[0])))
+            if not self.previous_hand.winfo_manager():
+                self.previous_hand.pack(fill='x', pady=1, before=self.previous_label)
+        else:
+            self.previous_hand.pack_forget()
         self.previous_expectation.configure(text=expectation(self.previous, past=True))
         active = self.app._autoplay
         mode = '覆盖' if self.app.coverage_var.get() else '推荐' if self.app.preview_var.get() else '托管'
@@ -328,7 +364,8 @@ class Dashboard:
             if icon:
                 tk.Label(self.tiles, image=icon, bg=PANEL).pack(side='left', padx=1)
         self.best.configure(text=self.action)
-        self.detail.configure(text=self.plan)
+        self.detail.configure(text=('上一手快照 · 等待牌桌更新    ' if self.snapshot else '') + self.plan,
+                              fg=GOLD if self.snapshot else TEXT)
 
     def _mode_changed(self, _event=None):
         self.app.coverage_var.set(self.mode_var.get() == '覆盖')
@@ -424,10 +461,9 @@ class Dashboard:
         def column(index, title):
             frame = tk.Frame(columns, bg=PANEL, padx=10, pady=6)
             frame.grid(row=0, column=index, sticky='nsew', padx=(0, 4) if not index else (4, 0))
-            line(frame, title, BLUE, 11, True)
-            return frame
+            return frame, line(frame, title, BLUE, 11, True)
 
-        left = column(0, '候选切牌与有效进张')
+        left, self.option_title = column(0, '候选切牌与有效进张')
         grid = self.option_grid = tk.Frame(left, bg=PANEL)
         self.option_cells = []
         for i, title in enumerate(('切牌', '模型偏好', '向听', '进张', '估点', '预计铳损')):
@@ -446,7 +482,7 @@ class Dashboard:
         self.value_label = line(left, color=MUTED)
         self.ready_label = line(left, color=GOLD, bold=True)
 
-        right = column(1, '牌桌与防守  ·  推荐牌危险度')
+        right, self.table_title = column(1, '牌桌与防守  ·  推荐牌危险度')
         self.table = line(right)
         self.dora_label = line(right, color=GOLD)
         self.gap_label = line(right, color=BLUE, bold=True)
@@ -454,6 +490,7 @@ class Dashboard:
         self.settlement_label = line(right, color=GOLD, size=9)
 
         line(body, '上一手决策', BLUE, 10, True)
+        self.previous_hand = line(body, color=MUTED, size=9)
         self.previous_label = line(body, size=9)
         self.previous_expectation = line(body, color=MUTED, size=9)
         self.render_hand()

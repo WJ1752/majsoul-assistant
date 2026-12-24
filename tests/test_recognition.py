@@ -87,6 +87,28 @@ class SyntheticScreens(unittest.TestCase):
         cls.recognizer = BoardRecognizer()
         cls.detector = ActionRecognizer()
 
+    def test_quick_and_full_hand_across_discard_and_next_draw(self):
+        # Across the three sequences, exercise all 34 faces plus all three red fives.
+        cases = [
+            (720, '4p', '1m 2m 3m 4m 0m 5m 6m 7m 8m 9m 1p 2p 3p 4p', '0m', '4z'),
+            (1080, '3p', '0p 5p 6p 7p 8p 9p 1s 2s 3s 4s 0s 5s 6s 7s', '7s', '5p'),
+            (1440, '3p', '1m 9m 1p 9p 8s 9s 1z 2z 3z 4z 5z 6z 7z 0s', '5z', '5z'),
+        ]
+        for height, mode, initial, cut, draw in cases:
+            before = initial.split()
+            waiting = before.copy()
+            waiting.remove(cut)
+            theme = 'auto'
+            for stage, hand in enumerate((before, waiting, waiting + [draw])):
+                with self.subTest(height=height, mode=mode, stage=stage):
+                    frame = frame_with_buttons([], 1080)
+                    draw_hand(frame, self.recognizer, ' '.join(hand))
+                    frame = cv2.resize(frame, (height * 16 // 9, height), interpolation=cv2.INTER_AREA)
+                    theme, boxes = self.recognizer.recognize_hand_quick(frame, theme)
+                    result = self.recognizer.recognize_frames([frame], mode_pref=mode, hint_theme=theme)
+                    self.assertEqual([box.label for box in boxes], hand)
+                    self.assertEqual(result.board.hand, hand)
+
     def test_small_concealed_kan_requires_two_matching_backs(self):
         r = self.recognizer
         with np.load(resource_path('assets/templates.npz')) as tiles:
