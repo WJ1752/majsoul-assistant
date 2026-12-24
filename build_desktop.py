@@ -13,7 +13,8 @@ MIKIRI = ROOT / 'build-next/external/mikiri'
 NATIVE = MIKIRI / 'native/Mikiri-2612-win-x64'
 DATA = (
     (NATIVE, 'mikiri_native', ('mikiri.json', 'LICENSE')),
-    (ROOT / 'assets', 'assets', ('actions.npz', 'templates.npz', 'scoreboard.npz', 'mahjong-LICENSE.txt')),
+    (ROOT / 'assets', 'assets', ('actions.npz', 'templates.npz', 'scoreboard.npz', 'settlement.npz',
+                                  'mahjong-LICENSE.txt')),
     (ACTORS, 'models/actors', ('actor3.safetensors', 'actor4.safetensors',
                                'manifest.json', 'MODEL-LICENSE.txt', 'NOTICE.txt')),
 )

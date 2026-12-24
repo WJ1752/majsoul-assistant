@@ -77,6 +77,7 @@ class Dashboard:
         self.previous = None
         self.projection = '—'
         self.review = None
+        self.auto_rematch = False
         self.hand = ()
         self.plan = '等待牌局数据'
         self.action = '—'
@@ -189,6 +190,7 @@ class Dashboard:
             return None
 
     def stopped(self, message):
+        self.auto_rematch = False
         if self.pending:
             self._cancel_preview()
             self.calls = ''
@@ -352,6 +354,12 @@ class Dashboard:
         self.previous_expectation.configure(text=expectation(self.previous, past=True))
         active = self.app._autoplay
         mode = '覆盖' if self.app.coverage_var.get() else '推荐' if self.app.preview_var.get() else '托管'
+        if mode != '托管':
+            self.auto_rematch = False
+        self.rematch_button.configure(text='自动连战 · ' + ('开' if self.auto_rematch else '关'),
+                                      state='normal' if mode == '托管' else 'disabled',
+                                      bg=GOLD if self.auto_rematch else PANEL,
+                                      fg=BG if self.auto_rematch else TEXT)
         self.run.configure(text=('停止' if active else '开启') + mode, bg=RED if active else '#087C70')
         if hasattr(self, 'mode_var') and not active:
             self.mode_var.set(mode)
@@ -371,6 +379,15 @@ class Dashboard:
         self.app.coverage_var.set(self.mode_var.get() == '覆盖')
         self.app.preview_var.set(self.mode_var.get() == '推荐')
         self.app._autoplay_setting_changed()
+
+    def _toggle_rematch(self):
+        if self.app.preview_var.get() or self.app.coverage_var.get():
+            return
+        self.auto_rematch = not self.auto_rematch
+        if self.app._autoplay:
+            session, _ = self.app._autoplay
+            session.auto_rematch = self.auto_rematch and not session.settings.passive
+        self.refresh()
 
     def show(self):
         if self.window:
@@ -423,7 +440,10 @@ class Dashboard:
         self.note = line(footer, color=MUTED, size=9)
         self.runtime = label(footer, '', MUTED, 9, side='right')
         self.phase = label(footer, '', BLUE, 9)
-        self.status = line(strip(), color=GREEN, bold=True)
+        status = strip()
+        self.rematch_button = self.app._btn(status, '自动连战 · 关', self._toggle_rematch, bold=True)
+        self.rematch_button.pack(side='right', padx=(8, 0))
+        self.status = line(status, color=GREEN, bold=True)
 
         # Keep controls visible when long waits or high DPI need more vertical space.
         viewport = tk.Canvas(w, bg=BG, highlightthickness=0)

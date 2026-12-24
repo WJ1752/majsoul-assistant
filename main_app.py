@@ -82,6 +82,7 @@ class MajsoulAdvisorApp:
             if settings.coverage and not self.overlay:
                 self.overlay = ScoreOverlay()
             session = AutoplaySession(self.recognizer, settings, actor=DesktopActors())
+            session.auto_rematch = self.dashboard.auto_rematch and not settings.passive
             self._stop_hotkey = StopHotkey()
         except Exception as exc:
             self.dashboard.live = f'启动失败 · {exc}'
@@ -177,7 +178,10 @@ class MajsoulAdvisorApp:
                 return np.asarray(image, dtype=np.uint8)
 
             def click(point):
-                return bool(not session.settings.passive and rect and active() and target.click(point, rect, active))
+                def allowed():
+                    return active() and (not session.requires_rematch or session.auto_rematch)
+
+                return bool(not session.settings.passive and rect and allowed() and target.click(point, rect, allowed))
 
             message = session.tick(grab, click)
             if active():

@@ -150,10 +150,35 @@ class Controls(unittest.TestCase):
         mode_box, = (w for w in controls if isinstance(w, app.ttk.Combobox))
         self.assertEqual(mode_box.get(), '托管')
         self.assertEqual(page.run['text'], '开启托管')
-        for widget in (mode_box, page.run, page.folder_button, page.review_button, page.best, page.current_expectation,
+        for widget in (mode_box, page.run, page.folder_button, page.review_button, page.rematch_button,
+                       page.best, page.current_expectation,
                        page.previous_label, page.previous_expectation, page.note):
             self.assertTrue(widget.winfo_ismapped())
         self.assertFalse(hasattr(page, 'log'))
+        self.target.click.assert_not_called()
+
+    def test_rematch_is_opt_in_for_one_autoplay_session(self):
+        page = self.ui.dashboard
+        self.assertFalse(page.auto_rematch)
+        page.rematch_button.invoke()
+        page.run.invoke()
+        session = self.ui._autoplay[0]
+        self.assertTrue(session.auto_rematch)
+        page.update(session, '单场结算 · 等待再来一场', None)
+        self.assertIn('单场结算', page.status['text'])
+        page.rematch_button.invoke()
+        self.assertFalse(session.auto_rematch)
+        page.rematch_button.invoke()
+        self.assertTrue(session.auto_rematch)
+        page.run.invoke()
+        self.assertFalse(page.auto_rematch)
+        page.rematch_button.invoke()
+        for mode in ('推荐', '覆盖'):
+            page.mode_var.set(mode)
+            page._mode_changed()
+            self.assertEqual(page.rematch_button['state'], 'disabled')
+            page.rematch_button.invoke()
+            self.assertFalse(page.auto_rematch)
         self.target.click.assert_not_called()
 
     def test_record_shortcuts_without_game(self):

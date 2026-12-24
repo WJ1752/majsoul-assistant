@@ -16,7 +16,12 @@ from screen_actor import ACTORS, verified_path
 SELF_PLAY = {3:(3200000,510), 4:(3100000,512)}
 MATCHES = {3:(4200000,1536,'hakugin'), 4:(4100000,1536,'mortal')}
 CROSS = (4300000,256,'s42')
-VISION_FILES = ('board_recognizer.py', 'action_recognizer.py', 'table_context.py')
+VISION_FILES = ('board_recognizer.py', 'action_recognizer.py', 'table_context.py',
+                'autoplay_session.py', 'main_app.py')
+
+
+def settlement_files():
+    return {name: digest(Path(name)) for name in ('settlement.py', 'assets/settlement.npz', 'dashboard.py')}
 
 
 def require(ok, message):
@@ -48,7 +53,7 @@ def validate_match(result, n, registered, path):
 
 
 def validate_runtime(schedule, vision=None):
-    """The simulator supplies BoardState directly. Only the pixel reader can have a separate release."""
+    """The simulator supplies BoardState directly, bypassing capture and desktop interaction."""
     recorded = schedule['files']
     current = actor_files()
     if vision is not None:
@@ -103,6 +108,7 @@ def entry(n, folder, *, vision=None):
 
 def verify_actors(folder=ACTORS):
     manifest = json.loads((folder/'manifest.json').read_bytes())
+    require(manifest.get('settlement') == settlement_files(), 'Changed desktop settlement files')
     require(digest(folder/'MODEL-LICENSE.txt') == WEIGHTS['MODEL-LICENSE.txt'],
             'Missing or changed Miai Model License')
     for n in (3,4):
@@ -148,7 +154,7 @@ def certify(args):
                 seat = g['seat']
                 writer.writerow([n,rival,seed,seat,g['hands'],g['place'],g['scores'][seat],
                                  g['wins'],g['dealins'],g['stats'][seat]['inferences'],entries[str(n)]['sha256']])
-    write_json(folder/'manifest.json', dict(version=1, actors=entries))
+    write_json(folder/'manifest.json', dict(version=1, actors=entries, settlement=settlement_files()))
     verify_actors(folder)
 
 

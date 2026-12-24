@@ -15,6 +15,7 @@ from adaptive import Planner
 from autoplay import Action, Settings, STRATEGIES, decide, forbidden_discards, offered_tile, valid_hand
 from autoplay_session import AutoplaySession
 from board_recognizer import DetectedBox, RecognitionResult
+from settlement import Settlement
 from mahjong_engine import BoardState, code_to_34, recommend_discards
 
 
@@ -225,6 +226,58 @@ class Replay(unittest.TestCase):
     def tick(self, step=0.5):
         self.clock.return_value += step
         return self.session.tick(lambda: self.frame, self.click)
+
+    @patch('autoplay_session.detect_settlement')
+    def test_settlement_and_opt_in_rematch(self, detect):
+        s = self.session
+        s.round.observe(make_board(READY))
+        s.planner.observe(make_board(READY))
+        s.pending = Mock()
+        detect.return_value = Settlement('hand', (800, 500))
+        self.assertIn('单局结算', self.tick())
+        self.tick()
+        self.assertFalse(s.round.active)
+        self.assertIsNone(s.pending)
+        self.assertIsNotNone(s.prior_round)
+        self.click.assert_called_once_with((800, 500))
+        detect.return_value = Settlement('ranking', (820, 510))
+        self.assertIn('自动连战已关闭', self.tick())
+        self.assertIsNone(s.prior_round)
+        self.assertEqual(s.clicks, 1)
+        s.auto_rematch = True
+        for kind in ('ranking', 'rank', 'rewards'):
+            detect.return_value = Settlement(kind, (820, 510), (700, 510) if kind == 'rewards' else None)
+            self.tick()
+            self.tick()
+        self.assertEqual([c.args[0] for c in self.click.call_args_list],
+                         [(800, 500), (820, 510), (820, 510), (700, 510)])
+        self.assertTrue(any(e.get('recognition', {}).get('target') == 'again' for e in s.review.events))
+        self.recognizer.recognize_hand_quick.assert_not_called()
+        detect.return_value = None
+        self.show(make_board(TENPAI))
+        self.tick()
+        self.assertEqual(s.round.number, 2)
+        self.assertFalse(s.result_pages)
+
+    @patch('autoplay_session.detect_settlement')
+    def test_rematch_requires_stable_button_and_permission(self, detect):
+        page = Settlement('rewards', (820, 510), (700, 510))
+        s = self.session
+        s.auto_rematch = True
+        detect.side_effect = [page, None, Settlement('rewards', page.confirm)]
+        self.assertIn('等待画面稳定', self.tick())
+        self.assertIn('未找到', self.tick())
+        detect.side_effect = None
+        detect.return_value = page
+        for settings in (Settings(preview=True), Settings(coverage=True)):
+            s.settings = settings
+            self.assertIn('仅识别', self.tick())
+        self.click.assert_not_called()
+        s.settings = Settings()
+        self.click.side_effect = [False, True]
+        self.assertIn('已取消', self.tick())
+        self.assertIn('已点再来一场', self.tick())
+        self.assertEqual(s.clicks, 1)
 
     def test_cooldown_and_same_draw_on_next_turn(self):
         # Discard the drawn 7z, see the resulting hand, then draw 7z again.

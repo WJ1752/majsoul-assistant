@@ -18,6 +18,11 @@ from mahjong_engine import CandidateEval, build_visible34, code_to_34, recommend
 from review_export import ReviewExport
 from overlay import markers
 from screen_events import IncompleteBoard
+from settlement import detect_settlement
+
+
+RESULT_PHASES = {'hand': '单局结算', 'ranking': '整场结算 · 排名',
+                 'rank': '整场结算 · 段位', 'rewards': '整场结算 · 奖励'}
 
 
 @dataclass
@@ -150,6 +155,8 @@ class AutoplaySession:
         self.mode = mode
         self.burst = burst
         self.detector = ActionRecognizer()
+        self.auto_rematch = False
+        self.result_pages = {}
         self.pending: Pending | None = None
         self.last_key = None
         self.last_status = ''
@@ -241,20 +248,25 @@ class AutoplaySession:
         self.current_record = DecisionRecord(key, action, status, replace(candidate) if candidate else None,
                                              advice.forecast_depth, advice.forecast_samples)
 
+    def _send_input(self, point, click, retry=False):
+        if self.settings.passive or not click(point):
+            self.input_status = 'cancelled'
+            return False
+        self.input_status = 'retry' if retry else 'sent'
+        self.last_click = monotonic()
+        self.clicks += 1
+        self.retries += int(retry)
+        return True
+
     def _commit(self, action, point, key, click, *, retry=False):
         self.decision = action
         if self.settings.passive:
             self.input_status = 'coverage' if self.settings.coverage else 'preview'
             prefix = '覆盖' if self.settings.coverage else '预演'
             message = f'{prefix} · {action.label}（未点击）'
-        elif click(point):
-            self.input_status = 'retry' if retry else 'sent'
-            self.last_click = monotonic()
-            self.clicks += 1
-            self.retries += int(retry)
+        elif self._send_input(point, click, retry):
             message = f'已重试 · {action.label}' if retry else f'已点击 · {action.label}'
         else:
-            self.input_status = 'cancelled'
             return '点击已取消，等待前台窗口和鼠标空闲', False
         self.last_status = message
         self.last_key = key
@@ -389,6 +401,51 @@ class AutoplaySession:
         self.review.record(self, message)
         return message
 
+    @property
+    def requires_rematch(self):
+        return bool(self.recognition and self.recognition.get('settlement') in ('ranking', 'rank', 'rewards'))
+
+    def _settle(self, page, frame, grab, click):
+        kind = page.kind
+        self.prompts = ()
+        self.recognition = dict(settlement=kind, auto_rematch=self.auto_rematch)
+        phase = RESULT_PHASES[kind]
+        if not self.result_pages:
+            self._reset_round()
+            self.round.active = False
+            self.round.win_request = ''
+            self.score_tracker = ScoreTracker()
+            self.last_scan = float('-inf')
+            self.last_status = ''
+        if kind != 'hand':
+            self.prior_round = None
+        self.round.phase = phase
+        sent = self.result_pages.setdefault(kind, False)
+        if self.settings.passive:
+            return phase + ' · 仅识别'
+        if sent:
+            return phase + (' · 已点再来一场，等待匹配' if kind == 'rewards' else ' · 已点击确认，等待切换')
+        if self.requires_rematch and not self.auto_rematch:
+            return phase + ' · 自动连战已关闭'
+        if kind == 'rewards' and page.again is None:
+            return phase + ' · 未找到再来一场'
+
+        # Confirm the page and target again. Several end screens share a
+        # confirm button, and the last one exits instead of starting a match.
+        fresh = grab()
+        if fresh is None or fresh.shape != frame.shape or detect_settlement(fresh) != page:
+            return phase + ' · 等待画面稳定'
+        if self.requires_rematch and not self.auto_rematch:
+            return phase + ' · 自动连战已关闭'
+        point = page.again if kind == 'rewards' else page.confirm
+        sent = self._send_input(point, click)
+        self.recognition.update(input=self.input_status, target='again' if kind == 'rewards' else 'confirm')
+        if not sent:
+            return phase + ' · 点击已取消'
+        self.result_pages[kind] = True
+        self.last_status = phase + (' · 已点再来一场，等待匹配' if kind == 'rewards' else ' · 已点击确认')
+        return self.last_status
+
     def _tick(self, grab, click):
         self.analysis = None
         self.scores = ()
@@ -401,6 +458,9 @@ class AutoplaySession:
             return f'已暂停 · 上次{self.last_status}' if self.last_status else '已暂停，请将雀魂切回前台'
         if start - self.last_click < 0.35:
             return self.last_status
+        page = detect_settlement(frame)
+        if page is not None:
+            return self._settle(page, frame, grab, click)
         hits = self.detector.buttons(frame)
         buttons = set(hits)
         self.prompts = tuple(sorted(buttons))
@@ -429,6 +489,10 @@ class AutoplaySession:
             call = None
         # The results animation can briefly reveal the previous board, even
         # with a dimmed scoreboard. Do not act or count that hand twice.
+        if self.result_pages and (not hand or hand == self.round.last_hand):
+            if self.result_pages.get('rewards'):
+                return '已点再来一场，等待匹配'
+            return self.round.phase + '，等待切换'
         if self.round.number and not self.round.active and hand == self.round.last_hand:
             return self.round.phase + '，等待下一局'
         if hand:
@@ -498,6 +562,7 @@ class AutoplaySession:
         if self.round.observe(board):
             self._reset_round()
             call = None
+        self.result_pages.clear()
         buttons = compatible_buttons(board, buttons)
         drawing = len(hand) % 3 == 2
         if call:
