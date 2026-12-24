@@ -1,5 +1,6 @@
 """Player-facing table summaries from the current public observation."""
 from collections import Counter
+from itertools import product
 
 from mahjong_engine import TILE_CN, code_to_34, code_to_cn, dora_indicator_to_dora34, is_aka5
 
@@ -33,6 +34,40 @@ def _gaps(scores):
     if below:
         parts.append(f'领先下一位 {min(below):,}')
     return ' · '.join(parts)
+
+
+def settlement_text(board, match, can_riichi):
+    """Bound post-draw places across unknown tenpai and tied-score orders."""
+    n, scores = board.player_count, match.scores
+    if len(scores) != n:
+        return ''
+
+    def places(totals):
+        return (1 + sum(x > totals[0] for x in totals[1:]),
+                1 + sum(x >= totals[0] for x in totals[1:]))
+
+    def span(lo, hi):
+        return f'第{lo}位' if lo == hi else f'第{lo}～{hi}位'
+
+    lines = []
+    if can_riichi and not board.riichi[0] and board.closed:
+        paid = (scores[0] - 1000, *scores[1:])
+        lines.append(f'立直支付后 {paid[0]:,} 点 · 暂列{span(*places(paid))}')
+    if match.remaining == 0 or (board.wall_remaining is not None and board.wall_remaining <= 12):
+        pool = (n - 1) * 1000
+        options = [(True,) if board.riichi[i] else (False, True) for i in range(n)]
+        outcomes = {True: [], False: []}
+        for ready in product(*options):
+            count = sum(ready)
+            totals = scores
+            if 0 < count < n:
+                totals = tuple(score + (pool // count if yes else -(pool // (n - count)))
+                               for score, yes in zip(scores, ready))
+            outcomes[ready[0]].extend(places(totals))
+        cases = [title + span(min(ranks), max(ranks)) for title, ranks in
+                 (('听牌', outcomes[True]), ('未听', outcomes[False])) if ranks]
+        lines.append('荒牌流局预估 · ' + ' / '.join(cases))
+    return '\n'.join(lines)
 
 
 def table_details(board, match, candidate):

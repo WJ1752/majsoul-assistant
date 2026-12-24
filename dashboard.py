@@ -1,5 +1,8 @@
 """Single-page intelligent inference monitor."""
 import logging
+import os
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from logging.handlers import RotatingFileHandler
 from datetime import datetime
 from pathlib import Path
@@ -8,7 +11,10 @@ from tkinter import ttk
 
 from autoplay import LABELS
 from candidate_view import candidate_rows, hand_details
-from table_view import table_details
+from placement_view import placement_text
+from review_view import show_review
+from strategy_view import CALL_PROMPTS, strategy_text
+from table_view import settlement_text, table_details
 from mahjong_engine import format_shanten
 
 BG, PANEL, TEXT, MUTED = '#111720', '#1E2836', '#EDF4FC', '#A4B5C9'
@@ -61,6 +67,10 @@ class Dashboard:
     def __init__(self, app):
         self.app = app
         self.data_dir = Path.home() / '.majsoul-advisor'
+        self.exports = self.data_dir / 'exports'
+        self.review_window = None
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='call-preview')
+        self.pending = None
         self.round_number = 0
         self.last_event = None
         self.previous = None
@@ -89,10 +99,59 @@ class Dashboard:
                 self.trace.addHandler(logging.NullHandler())
 
     def clear_details(self):
+        self._cancel_preview()
+        self.stance = self.calls = self.placement = self.settlement = ''
         self.public = '等待牌桌数据'
         self.options = []
         self.draws = self.value = self.ready = '—'
         self.dora = self.gaps = '—'
+
+    def _cancel_preview(self):
+        if self.pending:
+            self.pending.cancel()
+            self.pending = None
+
+    def _strategy(self, board, advice, record, session):
+        self._cancel_preview()
+        args = (board, advice, record, session)
+        if CALL_PROMPTS.isdisjoint(session.prompts):
+            self.stance, self.calls = strategy_text(*args)
+            return
+        self.stance, self.calls = '', '正在比较鸣牌选择…'
+        task = self.pending = self.worker.submit(strategy_text, *args)
+
+        def poll():
+            if task is not self.pending or not self.window:
+                return
+            if not task.done():
+                self.window.after(40, poll)
+                return
+            self.pending = None
+            try:
+                self.stance, self.calls = task.result()
+            except Exception:
+                self.trace.exception('鸣牌分析失败')
+                self.calls = '当前牌面无法推演鸣牌'
+            self.refresh()
+
+        if self.window:
+            self.window.after(40, poll)
+
+    def open_exports(self):
+        try:
+            self.exports.mkdir(parents=True, exist_ok=True)
+            os.startfile(self.exports)
+        except OSError as exc:
+            self.hint = f'无法打开记录目录 {self.exports} · {exc}'
+            self.refresh()
+
+    def open_review(self):
+        if self.review_window and self.review_window.winfo_exists():
+            self.review_window.deiconify()
+            self.review_window.lift()
+            return
+        self.review_window = show_review(self.window, self.exports,
+                                         lambda: self.review.events.copy() if self.review else [])
 
     def event(self, message):
         if self.last_event != message:
@@ -104,9 +163,8 @@ class Dashboard:
         if not self.review or not self.review.events:
             return None
         try:
-            out = self.data_dir / 'exports'
-            out.mkdir(parents=True, exist_ok=True)
-            path = out / datetime.now().strftime('majsoul-%Y%m%d-%H%M%S-%f.json')
+            self.exports.mkdir(parents=True, exist_ok=True)
+            path = self.exports / datetime.now().strftime('majsoul-%Y%m%d-%H%M%S-%f.json')
             self.review.stop(message)
             self.review.save(path)
             return path
@@ -115,6 +173,9 @@ class Dashboard:
             return None
 
     def stopped(self, message):
+        if self.pending:
+            self._cancel_preview()
+            self.calls = ''
         saved = self._auto_save(message)
         self.metrics[0] = '已停止'
         self.live = message
@@ -156,6 +217,9 @@ class Dashboard:
                 self.metrics[4] = (f'{advice.forecast_depth} 巡 / {advice.forecast_samples:,} 组'
                                    if advice.forecast_samples else '静态评分')
             match = session.planner.match
+            # Use the same confirmed winds as the session's scoring snapshot.
+            b = replace(b, round_label=b.round_label or session.planner.round_label,
+                        seat_wind=b.seat_wind or session.planner.seat_wind)
             self.hand = tuple(b.hand)
             self.plan = f'{format_shanten(advice.current_shanten)}  ·  对手威胁 {session.planner.threat:.0%}'
             record = session.current_record
@@ -165,6 +229,9 @@ class Dashboard:
             self.options = candidate_rows(advice, record)
             self.draws, self.value, self.ready = hand_details(b, advice, record)
             seats, self.dora, self.gaps = table_details(b, match, best)
+            self.placement = placement_text(b, match)
+            self.settlement = settlement_text(b, match, 'riichi' in session.prompts)
+            self._strategy(b, advice, record, session)
             rows = []
             for i, (name, points, state, safety) in enumerate(seats):
                 if i and b.player_count == 3 and len(rec.seat_positions) == 3:
@@ -220,6 +287,13 @@ class Dashboard:
                              (self.ready_label, self.ready), (self.dora_label, self.dora),
                              (self.gap_label, self.gaps)):
             widget.configure(text=text)
+        for widget, text in ((self.stance_label, self.stance), (self.calls_label, self.calls),
+                             (self.placement_label, self.placement), (self.settlement_label, self.settlement)):
+            widget.configure(text=text)
+            if not text:
+                widget.pack_forget()
+            elif not widget.winfo_manager():
+                widget.pack(fill='x', pady=1)
         for i, cells in enumerate(self.option_cells):
             values = self.options[i] if i < len(self.options) else ('—',) * len(cells)
             for cell, value in zip(cells, values):
@@ -273,6 +347,8 @@ class Dashboard:
         w.minsize(820, 520)
 
         def close():
+            self._cancel_preview()
+            self.worker.shutdown(wait=False, cancel_futures=True)
             self.window = None
             try:
                 self.app.on_close()
@@ -294,13 +370,17 @@ class Dashboard:
 
         top = strip()
         label(top, '智能推演', TEXT, 15, True)
-        self.target = label(top, '', MUTED, 9)
         self.run = self.app._btn(top, '开启托管', self.app._toggle_autoplay, bg=RED, bold=True)
         self.run.pack(side='right')
         self.mode_var = tk.StringVar(value='托管')
         mode_box = ttk.Combobox(top, textvariable=self.mode_var, values=('托管', '推荐', '覆盖'), state='readonly', width=8)
         mode_box.pack(side='right', padx=8)
         mode_box.bind('<<ComboboxSelected>>', self._mode_changed)
+        self.folder_button = self.app._btn(top, '打开 JSON 文件夹', self.open_exports)
+        self.folder_button.pack(side='right', padx=4)
+        self.review_button = self.app._btn(top, '牌局复盘', self.open_review, fg=BLUE, bold=True)
+        self.review_button.pack(side='right', padx=4)
+        self.target = label(top, '', MUTED, 9)
 
         footer = strip('bottom')
         self.note = line(footer, color=MUTED, size=9)
@@ -333,6 +413,8 @@ class Dashboard:
         self.tiles = tk.Frame(hand, bg=PANEL, height=45)
         self.tiles.pack(side='left')
         self.detail = line(current, color=TEXT)
+        self.stance_label = line(current, color=BLUE, bold=True)
+        self.calls_label = line(current, color=GOLD)
 
         columns = tk.Frame(body, bg=BG)
         columns.pack(fill='x')
@@ -368,6 +450,8 @@ class Dashboard:
         self.table = line(right)
         self.dora_label = line(right, color=GOLD)
         self.gap_label = line(right, color=BLUE, bold=True)
+        self.placement_label = line(right, size=9)
+        self.settlement_label = line(right, color=GOLD, size=9)
 
         line(body, '上一手决策', BLUE, 10, True)
         self.previous_label = line(body, size=9)

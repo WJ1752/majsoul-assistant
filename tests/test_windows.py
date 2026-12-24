@@ -150,10 +150,42 @@ class Controls(unittest.TestCase):
         mode_box, = (w for w in controls if isinstance(w, app.ttk.Combobox))
         self.assertEqual(mode_box.get(), '托管')
         self.assertEqual(page.run['text'], '开启托管')
-        for widget in (mode_box, page.run, page.best, page.current_expectation,
+        for widget in (mode_box, page.run, page.folder_button, page.review_button, page.best, page.current_expectation,
                        page.previous_label, page.previous_expectation, page.note):
             self.assertTrue(widget.winfo_ismapped())
         self.assertFalse(hasattr(page, 'log'))
+        self.target.click.assert_not_called()
+
+    def test_record_shortcuts_without_game(self):
+        page = self.ui.dashboard
+        folder = self.home / '.majsoul-advisor' / 'exports'
+        with patch('dashboard.os.startfile') as launch:
+            page.folder_button.invoke()
+            launch.assert_called_once_with(folder)
+            self.assertTrue(folder.is_dir())
+            launch.side_effect = OSError('拒绝访问')
+            page.folder_button.invoke()
+            self.assertIn('无法打开记录目录', page.hint)
+        page.review_button.invoke()
+        window = page.review_window
+        window.geometry('820x520+-28000+-28000')
+        page.review_button.invoke()
+        self.assertIs(page.review_window, window)
+        path = folder / 'round.json'
+        path.write_text(json.dumps(dict(schema='advisor.review.v1', events=[
+            dict(id=1, round=1, board=dict(hand=['1m'])), dict(id=2, round=1, board_id=1)
+        ])), encoding='utf8')
+        buttons = {button['text']: button for bar in window.winfo_children()
+                   for button in bar.winfo_children() if isinstance(button, app.ttk.Button)}
+        detail, = (w for w in window.winfo_children() if isinstance(w, app.tk.Text))
+        with patch('review_view.filedialog.askopenfilename', return_value=str(path)):
+            buttons['打开 JSON'].invoke()
+        buttons['下一条'].invoke()
+        self.assertIn('#2', detail.get('1.0', 'end'))
+        self.assertIn('一万', detail.get('1.0', 'end'))
+        buttons['当前会话'].invoke()
+        self.assertIn('暂无事件', detail.get('1.0', 'end'))
+        window.destroy()
         self.target.click.assert_not_called()
 
     def test_current_and_previous_projections_and_round_reset(self):
@@ -355,12 +387,15 @@ class Controls(unittest.TestCase):
             self.assertIn('立直', page.public)
             self.assertNotIn('对家', page.public)
             self.assertIn('东3局', page.context)
+            self.assertIn('直击上家', page.placement)
+            self.assertIn('荒牌流局', page.settlement)
             self.assertEqual(page.metrics[4], '三麻模型')
         session.round.active = False
         session._reset_round()
         page.update(session, '结算', None)
         self.assertIn('未知', page.context)
         self.assertNotIn('43,300', page.public)
+        self.assertFalse(page.placement or page.settlement or page.stance)
         self.assertEqual(page.metrics[4], '—')
 
     def test_cancellation_between_capture_and_input(self):

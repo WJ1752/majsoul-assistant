@@ -3,10 +3,20 @@ from types import SimpleNamespace
 
 from adaptive import Match
 from mahjong_engine import BoardState, OpponentRisk, code_to_34
-from table_view import table_details
+from table_view import settlement_text, table_details
 
 
 class TableView(unittest.TestCase):
+    def test_riichi_payment_and_exhaustive_draw_ranges(self):
+        board = BoardState([], player_count=3, wall_remaining=9)
+        match = Match((35000, 35500, 34500))
+        text = settlement_text(board, match, True)
+        self.assertIn('34,000 点 · 暂列第3位', text)
+        self.assertIn('听牌第1～2位 / 未听第2～3位', text)
+        board.riichi = [True, True, False]
+        self.assertNotIn('未听', settlement_text(board, match, False))
+        self.assertEqual(settlement_text(board, Match(), True), '')
+
     def test_sanma_dora_and_nearest_scores(self):
         board = BoardState(['9m', '0p'], player_count=3, dora_indicators=['1m', '4p', '3z'])
         board.melds[0] = [['5p'] * 3]
