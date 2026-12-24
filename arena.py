@@ -33,7 +33,10 @@ def model_path(kind, n):
 
 @cache
 def digest(path):
-    return sha256(path.read_bytes()).hexdigest()
+    raw = path.read_bytes()
+    if path.suffix == '.py':
+        raw = raw.replace(b'\r\n', b'\n')
+    return sha256(raw).hexdigest()
 
 
 @cache
@@ -47,6 +50,8 @@ def opponent(kind, n):
         return S42Opponent(path)
     if kind == 'hakugin':
         from hakugin_opponent import HakuginOpponent
+        import torch
+        torch.set_num_threads(1)
         return HakuginOpponent(path)
     from miai_opponent import MiaiOpponent
     return MiaiOpponent(path)
@@ -54,7 +59,7 @@ def opponent(kind, n):
 
 def parse(spec):
     kind, _, rest = spec.partition(':')
-    if kind == 'desktop':
+    if kind in ('desktop', 'actor'):
         return kind, None, Path(rest) if rest else None
     bot, _, path = rest.partition(':')
     return kind, bot or 'A', Path(path) if path else None
@@ -67,6 +72,11 @@ def weights(path, kind, n, bot):
 
 def new_session(spec, n, seat, explore_seed=None, provider=opponent):
     kind, bot, path = parse(spec)
+    if kind == 'actor':
+        if not path or explore_seed is not None:
+            raise ValueError('Specify actor:<weights> for a frozen evaluation')
+        from screen_opponent import ScreenOpponent
+        return ScreenOpponent(path).new_session(n, seat)
     model = provider(kind, n)
     if kind in ('mortal', 'hakugin', 's42'):
         if path or explore_seed is not None:
@@ -132,11 +142,29 @@ def run_game(job, provider=opponent):
                 session.close()
 
 
+def actor_files():
+    from miai_opponent import _DLL
+    names = ('screen_actor.py', 'screen_events.py', 'screen_observation.py', 'screen_opponent.py',
+             'tile_codes.py', 'autoplay.py', 'mahjong_engine.py', 'selfplay.py', 'miai_opponent.py',
+             'autoplay_session.py', 'main_app.py', 'board_recognizer.py', 'action_recognizer.py',
+             'table_context.py', 'match_state.py', 'screen_capture.py', 'hand_rules.py',
+             'adaptive.py', 'risk_model.py')
+    files = {name:digest(Path(name)) for name in names}
+    for item in (_DLL, _DLL.with_name('mikiri.json'),
+                 _DLL.parents[2]/'bindings/python/mikiri/__init__.py',
+                 _DLL.parents[2]/'bindings/python/mikiri/runtime.py'):
+        files[str(item.relative_to(Path.cwd()))] = digest(item)
+    for name in ('actions.npz', 'templates.npz', 'scoreboard.npz'):
+        path = Path('assets')/name
+        files[str(path)] = digest(path)
+    return files
+
+
 def describe(args):
     files = {}
     for spec in [args.candidate, *args.rivals]:
         kind, bot, path = parse(spec)
-        if kind != 'desktop':
+        if kind not in ('desktop', 'actor'):
             base = model_path(kind, args.players)
             files[str(base)] = digest(base)
         if path:
@@ -144,12 +172,19 @@ def describe(args):
         if kind in ('miai', 'miaiH'):
             from miai_opponent import _DLL
             for item in (_DLL, _DLL.with_name('mikiri.json')):
-                files[str(item)] = digest(item)
+                files[str(item.relative_to(Path.cwd()))] = digest(item)
         elif args.explore:
             raise ValueError('Use only Miai seats for exploration')
-    if args.batch_size:
-        for name in ('selfplay.py', 'event_policy.py', 'batch_miai.py', 'miai_opponent.py'):
-            files[name] = digest(Path(name))
+    screen = parse(args.candidate)[0] == 'actor'
+    if screen:
+        if args.explore or args.batch_size:
+            raise ValueError('Use native desktop inference without exploration or batching')
+        files.update(actor_files())
+        files['arena.py'] = digest(Path('arena.py'))
+    if args.batch_size or screen:
+        if args.batch_size:
+            for name in ('selfplay.py', 'event_policy.py', 'batch_miai.py', 'miai_opponent.py'):
+                files[name] = digest(Path(name))
         for spec in args.rivals:
             kind = parse(spec)[0]
             if kind == 's42':
@@ -163,7 +198,8 @@ def describe(args):
                 files[name] = digest(Path(name))
     return dict(players=args.players, candidate=args.candidate, rivals=args.rivals,
                 start=args.start, count=args.count, explore=args.explore,
-                riichienv=version('riichienv'), files=files, features=list(FEATURES),
+                riichienv=version('riichienv'), files=files, features=[] if screen else list(FEATURES),
+                **(dict(inference='native-visible', device='cpu') if screen else {}),
                 **(dict(frozen_rivals=True) if args.frozen_rivals else {}),
                 **(dict(batch_size=args.batch_size, device=args.device,
                         graph=not args.no_graph, torch=version('torch')) if args.batch_size else {}))

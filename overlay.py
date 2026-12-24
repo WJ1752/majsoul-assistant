@@ -20,10 +20,13 @@ def markers(boxes, candidates, action, previous=None):
         return ()
     illegal = forbidden_discards(previous) if previous else set()
     result = []
+    neural = any(getattr(c, 'policy_probability', None) is not None for c in candidates)
     for c in sorted(candidates, key=lambda c: (c.adaptive_score, c.eff_score, -c.danger), reverse=True):
         if c.idx34 in illegal or any(m.code == c.code for m in result):
             continue
-        if action.kind == 'riichi' and (c.shanten != 0 or not c.ukeire or c.furiten):
+        if neural and c.policy_probability is None:
+            continue
+        if not neural and action.kind == 'riichi' and (c.shanten != 0 or not c.ukeire or c.furiten):
             continue
         tile = discard_box(boxes, c.code)
         if not tile:

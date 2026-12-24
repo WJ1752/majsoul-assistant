@@ -2,10 +2,10 @@
 import logging
 from logging.handlers import RotatingFileHandler
 from datetime import datetime
+from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
 
-from adaptive import MAX_AGGRESSION, Preferences
 from autoplay import LABELS
 from mahjong_engine import format_shanten
 
@@ -26,6 +26,8 @@ def expectation(record):
     c = record.candidate
     if not c:
         return '此操作无对应的切牌推演'
+    if getattr(c, 'policy_probability', None) is not None:
+        return f'模型选择概率 {c.policy_probability:.1%}  ·  {route_text(c)}  ·  估点 {c.est_points:,}'
     if not record.samples:
         return '静态评分 · 无完整摸牌样本'
     average = f'{c.completion_turns / c.complete_samples:.1f} 巡' if c.complete_samples else '—'
@@ -55,8 +57,7 @@ def previous_decision(record):
 class Dashboard:
     def __init__(self, app):
         self.app = app
-        self.prefs = Preferences()
-        self._save_style_job = None
+        self.data_dir = Path.home() / '.majsoul-advisor'
         self.round_number = 0
         self.last_event = None
         self.previous = None
@@ -67,7 +68,7 @@ class Dashboard:
         self.action = '—'
         self.window = None
         self.metrics = ['未启动', '—', '—', '0 / 0', '—']
-        self.hint = self.prefs.error or '推荐看面板，覆盖看牌面，托管会点击游戏。按 F8 随时停止。'
+        self.hint = '推荐看面板，覆盖看牌面，托管会点击游戏。按 F8 随时停止。'
         self.live = '尚无操作'
         self.public = '等待牌桌数据'
         self.context = '庄家未识别 · 点数未识别 · 距 All Last 未知'
@@ -76,8 +77,8 @@ class Dashboard:
         self.trace.propagate = False
         if not self.trace.handlers:
             try:
-                self.prefs.path.parent.mkdir(parents=True, exist_ok=True)
-                handler = RotatingFileHandler(self.prefs.path.with_name('activity.log'), maxBytes=300000,
+                self.data_dir.mkdir(parents=True, exist_ok=True)
+                handler = RotatingFileHandler(self.data_dir / 'activity.log', maxBytes=300000,
                                               backupCount=1, encoding='utf8')
                 handler.setFormatter(logging.Formatter('%(asctime)s %(message)s'))
                 self.trace.addHandler(handler)
@@ -94,7 +95,7 @@ class Dashboard:
         if not self.review or not self.review.events:
             return None
         try:
-            out = self.prefs.path.parent / 'exports'
+            out = self.data_dir / 'exports'
             out.mkdir(parents=True, exist_ok=True)
             path = out / datetime.now().strftime('majsoul-%Y%m%d-%H%M%S-%f.json')
             self.review.stop(message)
@@ -121,7 +122,7 @@ class Dashboard:
             self.metrics[2] = self.metrics[4] = '—'
             self.public = self.plan = '等待牌局数据'
             self.context = '庄家未识别 · 点数未识别 · 距 All Last 未知'
-            self.hint = self.prefs.error or ('推演仅模拟自家摸牌 · ' + (
+            self.hint = ('选择概率仅反映模型偏好 · ' + (
                 '绿 安全 / 黄 不确定 / 红 危险 · F8 停止' if session.settings.coverage
                 else '按 F8 停止并自动保存本次分析数据。'))
             self.hand = ()
@@ -139,7 +140,9 @@ class Dashboard:
             _, rec, advice, ms = analysis
             b = rec.board
             self.metrics[2] = f'{ms:.0f} ms'
-            if advice.candidates:
+            if getattr(session, 'actor', None) is not None:
+                self.metrics[4] = '三麻模型' if b.player_count == 3 else '四麻模型'
+            elif advice.candidates:
                 self.metrics[4] = (f'{advice.forecast_depth} 巡 / {advice.forecast_samples:,} 组'
                                    if advice.forecast_samples else '静态评分')
             names = ('自家', '下家', '上家') if b.player_count == 3 else ('自家', '下家', '对家', '上家')
@@ -218,38 +221,6 @@ class Dashboard:
         self.app.preview_var.set(self.mode_var.get() == '推荐')
         self.app._autoplay_setting_changed()
 
-    def _display_style(self, value):
-        text = f'偏防守 {abs(value)}' if value < 0 else f'偏进攻 {value}' if value else '均衡'
-        self.style_label.configure(text=text, fg=BLUE if value < 0 else GOLD if value else GREEN)
-
-    def _style_changed(self, *_):
-        value = self.style_var.get()
-        if value == self.app._aggression:
-            return
-        self._display_style(value)
-        self.app._set_aggression(value)
-        if self.app._autoplay:
-            self.action = '待更新'
-            self.plan = '攻守偏好已调整，下次推演生效'
-            self.projection = '—'
-            self.current_expectation.configure(text=self.projection)
-            self.best.configure(text=self.action)
-            self.detail.configure(text=self.plan)
-        if self._save_style_job is not None:
-            self.app.root.after_cancel(self._save_style_job)
-        self._save_style_job = self.app.root.after(300, self.save_style)
-
-    def save_style(self):
-        if self._save_style_job is None:
-            return
-        self.app.root.after_cancel(self._save_style_job)
-        self._save_style_job = None
-        try:
-            self.prefs.set_aggression(self.style_var.get())
-        except (OSError, TypeError, ValueError) as exc:
-            self.hint = f'攻守偏好仅本次有效，保存失败 · {exc}'
-            self.refresh()
-
     def show(self):
         if self.window:
             self.window.deiconify()
@@ -283,35 +254,11 @@ class Dashboard:
         mode_box = ttk.Combobox(top, textvariable=self.mode_var, values=('托管', '推荐', '覆盖'), state='readonly', width=8)
         mode_box.pack(side='right', padx=8)
         mode_box.bind('<<ComboboxSelected>>', self._mode_changed)
-        self.shape4_var = tk.BooleanVar(master=w, value=False)
-        self.shape4 = tk.Checkbutton(top, text='四麻新版排序', variable=self.shape4_var,
-                                     command=self.app._autoplay_setting_changed,
-                                     bg=BG, fg=TEXT, activebackground=BG, activeforeground=GREEN,
-                                     selectcolor=PANEL, font=('Microsoft YaHei UI', 9), cursor='hand2')
-        self.shape4.pack(side='right', padx=4)
         self.status = label(row(BG, 0), '', GREEN, 10, True)
-
-        style = row(PANEL, 3)
-        label(style, '攻守偏好', TEXT, 10, True)
-        self.style_label = label(style, '', size=10, bold=True, width=10)
-        self.style_var = tk.IntVar(master=w, value=self.prefs.aggression)
-        self.style_reset = self.app._btn(style, '恢复均衡', lambda: self.style_var.set(0), bg='#304053')
-        self.style_reset.pack(side='right', padx=4)
-        label(style, '进攻', GOLD, side='right')
-        label(style, '防守', BLUE)
-        self.style_scale = tk.Scale(style, from_=-MAX_AGGRESSION, to=MAX_AGGRESSION,
-                                    orient='horizontal', resolution=1, showvalue=False,
-                                    variable=self.style_var, bg=GREEN, activebackground=TEXT,
-                                    troughcolor=BG, width=12, sliderlength=20, bd=0,
-                                    highlightthickness=1, highlightbackground=PANEL,
-                                    highlightcolor=BLUE, cursor='hand2', takefocus=True)
-        self.style_scale.pack(side='left', fill='x', expand=True, padx=6)
-        self._display_style(self.style_var.get())
-        self.style_var.trace_add('write', self._style_changed)
 
         band = row(BG, 0)
         self.cards = []
-        titles = ('牌局状态', '操作提示', '最近分析', '点击 / 重试', '最近推演 · 巡数 / 样本')
+        titles = ('牌局状态', '操作提示', '最近分析', '点击 / 重试', '当前策略')
         colors = (GREEN, BLUE, TEXT, GOLD, '#C9A7FF')
         for i, (title, color) in enumerate(zip(titles, colors)):
             band.columnconfigure(i, weight=1, uniform='cards')
@@ -339,9 +286,9 @@ class Dashboard:
             label(line, title, color, 10, True, width=10)
             return label(line, '', TEXT, 10)
 
-        self.current_expectation = result_row('推演期望', GREEN)
+        self.current_expectation = result_row('模型分析', GREEN)
         self.previous_label = result_row('上一手决策', BLUE, BG)
-        self.previous_expectation = result_row('上一手期望', BLUE)
+        self.previous_expectation = result_row('上一手分析', BLUE)
         self.note = label(row(BG, 1), '', MUTED, 9)
         self.render_hand()
         self.refresh()

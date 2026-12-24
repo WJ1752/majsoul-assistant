@@ -44,7 +44,7 @@ class BenchmarkPolicy(unittest.TestCase):
         seat = benchmark.half_seat(3, 17)
         for side in (game, game['baseline']):
             self.assertEqual(side['seat'], seat)
-            self.assertEqual(side['aggression'], benchmark.half_aggression(3, 17, seat))
+            self.assertEqual(side['seed'], 17)
             self.assertEqual(side['initial_dealer'], 0)
         self.assertIs(play.call_args_list[0].kwargs['policy'], current)
         self.assertIs(play.call_args_list[1].kwargs['policy'], previous)

@@ -1,0 +1,8 @@
+Miai Mahjong by nanomena, https://riichi.miai.moe/
+Modified 3p and 4p models based on Miai v2612. Both are distributed under
+the Miai Model License 1.0. We fine-tuned the actor tile and global output
+layers by distilling the teacher's legal-action logits into a student using
+visible table histories. Randomized self-play supplies additional feedback
+from half-game placements, hand points and counterfactual ron payments.
+The original encoder and outcome weights are frozen. These derivatives are
+not official releases of Miai Mahjong.

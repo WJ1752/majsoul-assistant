@@ -117,7 +117,7 @@ class Controls(unittest.TestCase):
         root = app.tk.Tk()
         root.withdraw()
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch('adaptive.Path.home', return_value=self.home))
+        self.enterContext(patch('dashboard.Path.home', return_value=self.home))
         self.enterContext(patch('dashboard.RotatingFileHandler', return_value=logging.NullHandler()))
         window = capture.WindowInfo(17, '雀魂', (0, 0, 1280, 720), True)
         self.enterContext(patch.object(app, 'list_candidate_windows', return_value=[window]))
@@ -138,94 +138,25 @@ class Controls(unittest.TestCase):
         self.addCleanup(cancel_callbacks)
         self.ui.dashboard.window.geometry('820x520+-28000+-28000')
 
-    def test_style_controls_save_reset_and_fit_minimum_size(self):
-        ui = self.ui
-        page = ui.dashboard
-        ui.root.update()
-        self.assertGreater(page.style_scale.winfo_width(), 100)
-        for widget in (page.style_label, page.style_reset, page.run, page.best,
-                       page.current_expectation, page.previous_label, page.previous_expectation):
+    def test_dashboard_controls_fit_minimum_size(self):
+        page = self.ui.dashboard
+        self.ui.root.update()
+        def children(parent):
+            for widget in parent.winfo_children():
+                yield widget
+                yield from children(widget)
+        controls = list(children(page.window))
+        self.assertFalse(any(isinstance(w, (app.tk.Scale, app.ttk.Scale, app.tk.Checkbutton)) for w in controls))
+        mode_box, = (w for w in controls if isinstance(w, app.ttk.Combobox))
+        self.assertEqual(mode_box.get(), '托管')
+        self.assertEqual(page.run['text'], '开启托管')
+        for widget in (mode_box, page.run, page.best, page.current_expectation,
+                       page.previous_label, page.previous_expectation, page.note):
             self.assertTrue(widget.winfo_ismapped())
         self.assertFalse(hasattr(page, 'log'))
-        self.assertEqual(page.style_label['text'], '均衡')
-        page.style_scale.set(-6)
-        self.assertEqual(page.style_label['text'], '偏防守 6')
-        page.save_style()
-        self.assertEqual(json.loads(page.prefs.path.read_text(encoding='utf8'))['aggression'], -6)
-        page.run.invoke()
-        self.assertEqual(ui._autoplay[0].planner.aggression, -6)
-        original = ui._autoplay
-        page.style_reset.invoke()
-        self.assertEqual(page.style_scale.get(), 0)
-        self.assertEqual(page.style_label['text'], '均衡')
-        self.assertIs(ui._autoplay[0], original[0])
-        page.run.invoke()
-        page.run.invoke()
-        self.assertEqual(ui._autoplay[0].planner.aggression, 0)
-        page.save_style()
-        self.assertEqual(page.prefs.aggression, 0)
         self.target.click.assert_not_called()
-
-    @patch.dict('os.environ', MAJSOUL_POLICY_4='', MAJSOUL_POLICY_3='')
-    def test_bundled_four_player_policy_is_opt_in_and_switching_stops_session(self):
-        ui = self.ui
-        page = ui.dashboard
-        ui.root.update()
-        self.assertTrue(page.shape4.winfo_ismapped())
-        page.run.invoke()
-        self.assertFalse(ui._autoplay[0].planner.policies)
-        page.shape4.invoke()
-        self.assertIsNone(ui._autoplay)
-        page.run.invoke()
-        policies = ui._autoplay[0].planner.policies
-        self.assertEqual(set(policies), {4})
-        self.assertEqual(policies[4]['version'], 2)
-        page.shape4.invoke()
-        self.assertIsNone(ui._autoplay)
-        self.target.click.assert_not_called()
-
-    def test_style_invalidates_in_flight_input_and_old_scores(self):
-        ui = self.ui
-        page = ui.dashboard
-        page.run.invoke()
-        original = ui._autoplay
-        session = original[0]
-        session.preview_key = session.coverage_cache = ('cached',)
-        def edit(grab, click):
-            page.style_scale.set(9)
-            self.assertFalse(click((50, 40)))
-        session.tick = edit
-        ui._run_autoplay_tick(original)
-        self.target.click.assert_not_called()
-        self.assertEqual(page.style_label['text'], '偏进攻 9')
-        self.assertIs(ui._autoplay[0], session)
-        ui._on_autoplay_update(original, 'stale', None, True)
-        self.assertEqual(page.action, '待更新')
-        session.tick = Mock(return_value='new')
-        ui._run_autoplay_tick(original)
-        session.tick.assert_not_called()
-        ui._run_autoplay_tick(ui._autoplay)
-        session.tick.assert_called_once()
-        self.assertEqual(session.planner.aggression, 9)
-        self.assertIsNone(session.preview_key)
-        self.assertIsNone(session.coverage_cache)
-
-    def test_style_flush_on_close_and_reload(self):
-        ui = self.ui
-        page = ui.dashboard
-        page.style_scale.set(-7)
-        page.style_scale.set(4)
-        self.assertFalse(page.prefs.path.exists())
-        with patch.object(ui.root, 'destroy'):
-            ui.on_close()
-        self.assertEqual(page.prefs.aggression, 4)
-        fresh = app.Dashboard(ui)
-        fresh.show()
-        self.assertEqual(fresh.style_scale.get(), 4)
-        self.assertEqual(fresh.style_label['text'], '偏进攻 4')
 
     def test_current_and_previous_projections_and_round_reset(self):
-        from autoplay import Action
         page = self.ui.dashboard
         page.mode_var.set('推荐')
         page._mode_changed()
@@ -234,15 +165,16 @@ class Controls(unittest.TestCase):
         b = BoardState('1m 2m 3m 2p 3p 4p 4s 5s 6s 2s 3s 5z 5z 7z'.split(), wall_remaining=24)
         s.round.observe(b)
         advice = recommend_discards(b)
-        s.planner.apply(b, advice, float('inf'))
-        s.decision = Action('riichi', '7z')
+        s.planner.observe(b)
+        s.decision = s.actor.decide(b, {'riichi'}, None, advice)
+        label = s.decision.label
         s.input_status = 'preview'
         s._remember_decision(b, advice, s.decision)
         page.update(s, '预演', (None, RecognitionResult(b, 'default'), advice, 100))
         text = page.current_expectation['text']
-        self.assertIn('6 巡内 · 32 组', text)
-        self.assertIn('有役听牌及以上 100.0%', text)
-        self.assertIn('模拟自摸和牌', text)
+        self.assertIn('模型选择概率', text)
+        self.assertIn('四麻模型', page.metrics[4])
+        self.assertIn('进张', text)
         self.assertIn('暂无', page.previous_label['text'])
         s._finish_decision()
         s.waiting_hand = tuple(b.hand[:-1])
@@ -250,7 +182,7 @@ class Controls(unittest.TestCase):
         page.update(s, '等待摸牌', None)
         self.assertEqual(page.current_expectation['text'], '—')
         self.assertEqual(page.previous_expectation['text'], text)
-        self.assertIn('立直切', page.previous_label['text'])
+        self.assertIn(label, page.previous_label['text'])
         self.assertIn('建议', page.previous_label['text'])
         self.assertIn('预计放铳损失', page.previous_label['text'])
         self.ui.root.update()
@@ -266,7 +198,7 @@ class Controls(unittest.TestCase):
 
     def test_expectation_distinguishes_missing_samples_and_zero_completions(self):
         from dashboard import expectation
-        record = Mock(samples=0, depth=0, candidate=Mock())
+        record = Mock(samples=0, depth=0, candidate=Mock(policy_probability=None))
         self.assertIn('静态评分', expectation(record))
         self.assertNotIn('%', expectation(record))
         record.samples, record.depth = 20, 4
@@ -342,6 +274,8 @@ class Controls(unittest.TestCase):
         path, = (self.home / '.majsoul-advisor/exports').glob('*.json')
         data = json.loads(path.read_text(encoding='utf8'))
         self.assertTrue(data['settings']['preview'])
+        self.assertEqual(set(data['actor_sha256']), {'3', '4'})
+        self.assertNotIn('weights', data)
         self.assertEqual(data['events'][0]['phase'], '暂停')
         self.assertIn(path.name, page.hint)
         page.run.invoke()
@@ -386,7 +320,7 @@ class Controls(unittest.TestCase):
             self.assertIn('立直', page.public)
             self.assertNotIn('对家', page.public)
             self.assertIn('东3局', page.context)
-            self.assertEqual(page.metrics[4], '6 巡 / 32 组')
+            self.assertEqual(page.metrics[4], '三麻模型')
         session.round.active = False
         session._reset_round()
         page.update(session, '结算', None)
@@ -410,4 +344,11 @@ class Controls(unittest.TestCase):
         binding[0].tick = tick
         ui._run_autoplay_tick(binding)
         self.assertEqual(actions, [True, False, False])
+        restarted = ui._autoplay
+        self.assertIsNotNone(restarted)
+        ui._on_autoplay_update(binding, 'stale', None, True)
+        self.assertIs(ui._autoplay, restarted)
+        binding[0].tick = Mock()
+        ui._run_autoplay_tick(binding)
+        binding[0].tick.assert_not_called()
         self.target.click.assert_not_called()

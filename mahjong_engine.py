@@ -520,6 +520,8 @@ class CandidateEval:
     completion_turns: int = 0  # total draws across completed shapes only
     route_shanten: int = 0
     route_ukeire: int = 0
+    # Softmax over legal actions in the native actor, not a win estimate.
+    policy_probability: Optional[float] = None
 
 
 @dataclass
@@ -547,7 +549,6 @@ class RecommendationResult:
     forecast_samples: int = 0
     defense_weight: float = 0.
     pressure: float = 0.
-    aggression: float = 0.
     route_shanten: int = 0
     route_ukeire: int = 0
     current_ukeire: int = 0
@@ -717,11 +718,7 @@ def _single_opponent_danger(
     return min(100.0, base), tags
 
 
-_AUTO_RISK_MODEL = object()
-
-
-def discard_risk(tile34, is_aka, board, visible34, dora_set34, *, details=None,
-                 predictor=_AUTO_RISK_MODEL):
+def discard_risk(tile34, is_aka, board, visible34, dora_set34, *, details=None, predictor=None):
     opp_scores = []
     all_tags: List[str] = []
     weights = []
@@ -765,10 +762,6 @@ def discard_risk(tile34, is_aka, board, visible34, dora_set34, *, details=None,
         if top[4]:
             all_tags.insert(0, '对立直')
     loss = 0.
-    if predictor is _AUTO_RISK_MODEL:
-        predictor = (risk_model.load(players=3, path=risk_model.SANMA_PATH)
-                     if board.player_count == 3 and board.dora_indicators else
-                     risk_model.load() if board.player_count == 4 and board.dora_indicators else None)
     source_name = 'ron3-selfplay-v1' if board.player_count == 3 else 'ron4-v1'
     for danger, weight, p, _, _ in opp_scores:
         exposure = .19 * weight ** 1.6 * (danger / 100.) ** 1.25
@@ -976,9 +969,7 @@ def recommend_discards(board: BoardState) -> RecommendationResult:
     num_melds = len(board.melds[0])
     dora_tiles34 = [dora_indicator_to_dora34(ind, player_count=p_cnt) for ind in board.dora_indicators]
     visible34 = build_visible34(board)
-    predictor = (risk_model.load(players=3, path=risk_model.SANMA_PATH)
-                 if p_cnt == 3 and board.dora_indicators else
-                 risk_model.load() if board.dora_indicators else None)
+    predictor = risk_model.offline_predictor.get() if board.dora_indicators else None
 
     hand_counts34 = [0] * 34
     for c in board.hand:

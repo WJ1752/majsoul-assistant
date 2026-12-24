@@ -5,7 +5,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
-from arena import digest, model_path, parse, report, write_json
+from arena import actor_files, digest, model_path, parse, report, write_json
 from benchmark_policy import paired_summary
 from event_policy import read_weights
 from selfplay import half_seat
@@ -64,7 +64,9 @@ def audit(folder):
         for p, stats in enumerate(g['stats']):
             kind = parse(lineup[p])[0]
             if (kind != 'desktop' and (not stats.get('observations') or not stats.get('events'))
-                    or kind in ('mortal', 's42', 'hakugin') and not stats.get('inferences')
+                    or kind in ('mortal', 's42', 'hakugin', 'actor') and not stats.get('inferences')
+                    or kind == 'actor' and (stats['observations'] != stats['inferences']
+                        or stats.get('ranked_fallbacks') or stats.get('riichi', 0) != stats.get('reach_echoes', 0))
                     or any(stats.get(k) for k in ('errors', 'event_errors', 'no_overlap'))):
                 raise ValueError(f'Invalid session {seed} seat {p}')
     summary = report(list(rows.values()))
@@ -161,12 +163,16 @@ def grade(folder, replay=None, control=None, cross=None, native_replay=None):
     return result
 
 
-def replay_result(replay, count, n, kind, bot, policy_sha256):
+def replay_result(replay, count, n, kind, bot, policy_sha256, *, actor_path=None):
     record = json.loads(replay.read_bytes())
     hashes = [item['sha256'] for item in record['audit']['files'].values()]
+    if kind == 'actor' and (not actor_path or record.get('inference') != 'native-visible'
+            or record.get('actor_files') != actor_files()
+            or record.get('replay_sha256') != digest(Path('throne_replay.py'))):
+        raise ValueError('Replay must use the same visible desktop policy and code')
     if (n != 4 or hashes != [THRONE] or record['requested'] != count or record['start'] != 0
             or record['split'] != 'test' or record['bot'] != bot
-            or record['model_sha256'] != digest(model_path(kind, n))
+            or record['model_sha256'] != digest(actor_path if kind == 'actor' else model_path(kind, n))
             or record.get('policy_sha256') != policy_sha256):
         raise ValueError('Replay evaluation must use the same frozen policy on unseen throne games')
     verify_replay(record)

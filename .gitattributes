@@ -1,0 +1,3 @@
+*.safetensors binary
+models/actors/*.json text eol=lf
+models/actors/*.txt text eol=lf

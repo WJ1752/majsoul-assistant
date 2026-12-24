@@ -54,6 +54,18 @@ class OfflineLeague(unittest.TestCase):
             estimates.append(next(contrasts(game, 4))[3])
         self.assertAlmostEqual(.65*estimates[0]+.35*estimates[1], -.35*np.tanh(1))
 
+    def test_payment_contrast_when_the_safe_branch_later_wins(self):
+        values = []
+        for alt in (0, 1):
+            row = dict(seat=0, hand=0, margin=.1, propensity=.3, alt=alt,
+                       payments=[0, 8000], delta=[0]*len(FEATURES))
+            gain = -8000 if alt else 8000
+            game = dict(hands=1, starts=[[50000,20000,20000,10000]],
+                        scores=[50000+gain,20000-gain,20000,10000],
+                        ranks=[1,2,3,4], records=[row])
+            values.append(next(contrasts(game, 4))[3])
+        self.assertAlmostEqual(.7*values[0]+.3*values[1], -.7*np.tanh(1))
+
     def test_rank_baseline_excludes_the_whole_match(self):
         starts = [[35000]*3, [49000, 26000, 30000]]
         games = [(seed, starts, [1,3,2]) for seed in range(24)]

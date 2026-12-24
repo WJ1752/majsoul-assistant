@@ -16,7 +16,7 @@ class Planning(unittest.TestCase):
         self.board = BoardState('1p 1p 1p 4p 4p 5p 7p 2s 4s 6s 7s 5z 5z 6s'.split(), player_count=3)
         self.advice = recommend_discards(self.board)
 
-    def test_neutral_style_uses_original_scoring(self):
+    def test_balanced_scoring_with_dealer_lead_and_threat(self):
         self.board.riichi[1] = True
         self.board.wall_remaining = 9
         advice = recommend_discards(self.board)
@@ -28,10 +28,10 @@ class Planning(unittest.TestCase):
             expected = c.balanced_score + value - (.13 + .32) * c.danger - loss + 22 * c.forecast
             self.assertEqual(c.adaptive_score, round(expected, 2))
 
-    def test_style_changes_actual_discard_without_changing_risk(self):
-        for players, river, expected in [
-            (3, '5s 5z 2z 4p 9s 7s 7z', ('5z', '7s')),
-            (4, '1p 6p 8s 2p 8p 1z 1s', ('1p', '5p')),
+    def test_feedback_weights_preserve_raw_risk(self):
+        for players, river in [
+            (3, '5s 5z 2z 4p 9s 7s 7z'),
+            (4, '1p 6p 8s 2p 8p 1z 1s'),
         ]:
             with self.subTest(players=players):
                 board = BoardState(self.board.hand, player_count=players, wall_remaining=12,
@@ -43,14 +43,11 @@ class Planning(unittest.TestCase):
                 def risks():
                     return [(c.danger, c.deal_in_points, c.opponent_risks) for c in advice.candidates]
                 original = deepcopy(risks())
-                picks = []
-                for value in (-10, 10):
-                    Planner(aggression=value).apply(board, advice, float('inf'))
-                    self.assertEqual(original, risks())
-                    picks.append(advice.adaptive_best)
-                self.assertEqual(tuple(c.code for c in picks), expected)
-                self.assertLess(picks[0].deal_in_points, picks[1].deal_in_points)
-                self.assertLess(picks[0].ukeire, picks[1].ukeire)
+                Planner().apply(board, advice, -1)
+                scores = [c.adaptive_score for c in advice.candidates]
+                Planner(weights=(0., 0., 1., 0., 0., 0.)).apply(board, advice, -1)
+                self.assertEqual(original, risks())
+                self.assertNotEqual(scores, [c.adaptive_score for c in advice.candidates])
 
     def test_deterministic_sanma_search_and_timeout(self):
         planner = Planner()
@@ -141,7 +138,7 @@ class Planning(unittest.TestCase):
     def test_reset_round_clears_dealer_repeat_but_keeps_configuration(self):
         policies = {3: [1.]}
         weights = (1.,) * 6
-        planner = Planner(Match((42000, 34000, 29000), 1, True), weights, -6, policies=policies)
+        planner = Planner(Match((42000, 34000, 29000), 1, True), weights, policies=policies)
         self.board.round_label = '南2局'
         self.board.seat_wind = '东'
         self.board.riichi[1] = True
@@ -152,7 +149,7 @@ class Planning(unittest.TestCase):
 
         planner.reset_round()
         self.assertIs(planner.policies, policies)
-        self.assertEqual((planner.weights, planner.aggression), (weights, -6))
+        self.assertEqual(planner.weights, weights)
         self.assertEqual(planner.match, Match())
         self.assertFalse(planner.policy_applied)
         self.assertFalse(planner.riichi_start)
@@ -238,41 +235,37 @@ class Feedback(unittest.TestCase):
         self.prefs = Preferences(self.path)
         self.good = {'schema': 'advisor.feedback.v1', 'delta': {'safety': 1.0}}
 
-    def test_style_is_independent_of_feedback_and_legacy_config(self):
-        self.path.write_text(json.dumps({'schema': 'advisor.preferences.v1', 'weights': {'points': 1}}))
+    def test_legacy_preferences_keep_feedback_and_drop_unused_keys_on_save(self):
+        history = [{'points': 0}, {'points': 1}]
+        legacy = json.dumps({'schema': 'advisor.preferences.v1', 'weights': history[-1],
+                             'history': history, 'aggression': 20})
+        self.path.write_text(legacy)
         prefs = Preferences(self.path)
-        self.assertEqual(prefs.aggression, 0)
-        prefs.set_aggression(-10)
+        self.assertFalse(prefs.error)
+        self.assertEqual(prefs.weights[2:4], (0., 1.))
+        self.assertEqual(prefs.history, history)
+        self.assertEqual(self.path.read_text(), legacy)
         prefs.update(self.good)
-        self.assertEqual(Preferences(self.path).aggression, -10)
-        prefs.set_aggression(7)
-        prefs.undo()
+        saved = json.loads(self.path.read_text())
+        self.assertEqual(set(saved), {'schema', 'weights', 'history'})
+        self.assertEqual(saved['history'][:-1], history)
         restored = Preferences(self.path)
-        self.assertEqual(restored.aggression, 7)
+        self.assertEqual(restored.weights[2:4], (1., 1.))
+        restored.undo()
         self.assertEqual(restored.weights[2:4], (0., 1.))
-        self.assertEqual(len(restored.history), 1)
+        self.assertEqual(Preferences(self.path).history, history)
 
-    def test_style_rejects_invalid_values_and_rolls_back_failed_writes(self):
-        self.prefs.set_aggression(5)
+    def test_failed_feedback_write_rolls_back_weights_and_history(self):
+        self.prefs.update(self.good)
         before = self.path.read_bytes()
-        for value in (-11, 11, False, None, '2', 2.5):
-            with self.assertRaises(ValueError):
-                self.prefs.set_aggression(value)
-            with self.assertRaises(ValueError):
-                Planner(aggression=value)
+        original = Preferences(self.path)
         with patch.object(Path, 'replace', side_effect=PermissionError):
             with self.assertRaises(PermissionError):
-                self.prefs.set_aggression(-4)
+                self.prefs.update(self.good)
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
-        self.assertEqual(self.prefs.aggression, 5)
+        self.assertEqual(self.prefs.weights, original.weights)
+        self.assertEqual(self.prefs.history, original.history)
         self.assertEqual(before, self.path.read_bytes())
-        broken = json.dumps({'schema': 'advisor.preferences.v1', 'aggression': 20})
-        self.path.write_text(broken)
-        prefs = Preferences(self.path)
-        self.assertEqual(prefs.aggression, 0)
-        with self.assertRaises(ValueError):
-            prefs.set_aggression(1)
-        self.assertEqual(self.path.read_text(), broken)
 
     def test_persistence_bounds_and_undo(self):
         for _ in range(6):

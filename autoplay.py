@@ -21,6 +21,7 @@ CALL_MODES = ('择机吃碰', '有就吃碰', '不吃碰')
 LABELS = {
     'ron': '荣和', 'tsumo': '自摸', 'riichi': '立直', 'kita': '拔北',
     'kan': '杠', 'pon': '碰', 'chi': '吃', 'skip': '跳过', 'discard': '切', 'choose': '选牌',
+    'abort': '九种九牌',
 }
 
 
@@ -295,7 +296,7 @@ def _position(shanten, ukeire, points):
 def _declaration(board, advice, buttons, settings, offered, candidate, *, planner=None):
     drawing = len(board.hand) % 3 == 2
     threat = sum(board.riichi[1:]) + .15 * sum(map(len, board.melds[1:]))
-    caution = (1 + .4 * advice.pressure) * (1 - .45 * advice.aggression)
+    caution = 1 + .4 * advice.pressure
     best_gain, best = 0., None
     if not drawing and buttons.intersection({'chi', 'pon'}):
         best_gain, best = _best_call(board, advice, buttons, offered, settings, caution, planner=planner)

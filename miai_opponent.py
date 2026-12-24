@@ -10,6 +10,7 @@ from functools import cache
 from importlib import import_module
 import json
 from pathlib import Path
+import sys
 from weakref import WeakSet
 
 
@@ -25,6 +26,9 @@ _FIELDS = ('type', 'actor', 'target', 'pai', 'tsumogiri', 'consumed', 'dora_mark
 @cache
 def _library():
     # Load the matching local binding lazily, without changing sys.path or PATH.
+    if hasattr(sys, '_MEIPASS'):
+        binding = import_module('mikiri')
+        return binding.MikiriLibrary(Path(sys._MEIPASS) / 'mikiri_native' / _DLL.name)
     binding = import_module('build-next.external.mikiri.bindings.python.mikiri')
     return binding.MikiriLibrary(_DLL)
 
@@ -74,6 +78,7 @@ class _Session:
         self.stats = Counter()
         self._pending = []
         self._last = self._result = None
+        self.candidates = ()
 
     def _count(self, name, amount=1):
         self.stats[name] += amount
@@ -188,6 +193,7 @@ class _Session:
                     self._count('hands')
             # Mikiri resets its own state on start_kyoku, even mid-batch.
             result = self._native.feed(events)
+            self.candidates = result['top_k']
             self._result = self._choose(o, legal, events[-1], result)
         except Exception as error:
             # A failed native feed may have consumed part of this batch.

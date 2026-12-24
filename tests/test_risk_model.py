@@ -1,5 +1,4 @@
 import hashlib
-import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -63,62 +62,59 @@ class RiskForecast(unittest.TestCase):
         b.rivers[1] = ['5s']
         return b
 
-    def test_model_and_report_match(self):
-        report = json.loads((risk_model.MODEL_PATH.parents[1]/'risk_report.json').read_bytes())
-        self.assertEqual(hashlib.sha256(risk_model.MODEL_PATH.read_bytes()).hexdigest(),report['model_sha256'])
-        self.assertIsNotNone(risk_model.load())
-        self.assertLess(report['model']['loss_rmse'],report['probability_only_loss_rmse'])
+    def test_default_estimators_never_look_up_weights(self):
+        with patch.object(Path, 'read_bytes', side_effect=AssertionError('implicit model read')):
+            self.assertIsNone(risk_model.load())
+            self.assertIsNone(risk_model.load(players=3))
+        for players in (3, 4):
+            for markers in ([], ['4s']):
+                with self.subTest(players=players, markers=markers), patch.object(risk_model, 'load') as load:
+                    board = self.board()
+                    board.player_count = players
+                    board.dora_indicators = markers
+                    result = engine.recommend_discards(board)
+                    details = []
+                    engine.discard_risk(engine.code_to_34('7z'), False, board, result.visible34,
+                                        result.dora_tiles34, details=details)
+                    load.assert_not_called()
+                    self.assertEqual(len(details), players - 1)
+                    self.assertTrue(all(r.source == 'rule' for r in details))
+                    self.assertTrue(all(r.source == 'rule' for c in result.candidates for r in c.opponent_risks))
 
-    def test_model_used_for_four_players_and_exported(self):
+    def test_rule_risk_is_exported_and_safe_tile_costs_nothing(self):
         c = next(c for c in engine.recommend_discards(self.board()).candidates if c.code=='5s')
         first,second,third = _candidate(c)['opponent_risks']
         self.assertEqual(first['loss'],0)
         self.assertEqual(first['source'],'rule')
-        self.assertEqual(second['source'],'ron4-v1')
+        self.assertEqual(second['source'],'rule')
         self.assertTrue(0 < second['exposure'] < 1)
         self.assertEqual(c.deal_in_points,round(second['loss']+third['loss']))
 
-    def test_missing_and_damaged_model(self):
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d)/'invalid.json'
-            path.write_text('{"model": {},"sha256":"invalid"}')
-            self.assertIsNone(risk_model.load(path))
-            self.assertIsNone(risk_model.load(path.with_suffix('.absent')))
-        with patch.object(risk_model,'load',return_value=None):
-            self.assertTrue(all(r.source=='rule' for c in engine.recommend_discards(self.board()).candidates
-                                for r in c.opponent_risks))
-
-    def test_sanma_and_missing_markers_use_rules(self):
-        board = self.board()
-        board.player_count = 3
-        board.rivers = board.rivers[:3] + [[]]
-        board.melds = board.melds[:3] + [[]]
-        board.riichi = board.riichi[:3] + [False]
-        with patch.object(risk_model,'load',return_value=None) as load:
-            board.dora_indicators = []
-            engine.recommend_discards(board)
-            load.assert_not_called()
-            board.dora_indicators = ['4s']
-            result = engine.recommend_discards(board)
-            self.assertEqual(load.call_count, 1)
-            load.assert_called_with(players=3,path=risk_model.SANMA_PATH)
-            self.assertTrue(all(r.source=='rule' for c in result.candidates for r in c.opponent_risks))
-
-    def test_selfplay_sanma_model_calibration_and_use(self):
-        path = risk_model.SANMA_PATH
-        packet = json.loads(path.read_bytes())
-        self.assertEqual(hashlib.sha256(risk_model.encode(packet['model'])).hexdigest(),packet['sha256'])
-        report = json.loads((path.parents[1]/'risk_report_sanma.json').read_bytes())
-        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),report['model_sha256'])
-        self.assertLess(report['model']['brier'],report['baseline']['brier'])
-        self.assertLess(report['model']['expected_loss_rmse'],report['baseline']['expected_loss_rmse'])
-        board = self.board()
-        board.player_count = 3
-        board.rivers = board.rivers[:3]+[[]]
-        board.melds = board.melds[:3]+[[]]
-        board.riichi = board.riichi[:3]+[False]
-        candidates = engine.recommend_discards(board).candidates
-        self.assertTrue(any(r.source=='ron3-selfplay-v1' for c in candidates for r in c.opponent_risks))
+    def test_explicit_offline_model_requires_matching_features_and_checksum(self):
+        for n, features in ((3, risk_model.SANMA_FEATURES), (4, risk_model.FEATURES)):
+            with self.subTest(players=n), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / 'candidate.json'
+                payload = dict(version=1, features=list(features), calibration=[1., 0.],
+                               binary=[0.], regression=[3900.])
+                digest = hashlib.sha256(risk_model.encode(payload)).hexdigest()
+                path.write_bytes(risk_model.encode(dict(model=payload, sha256=digest)))
+                predictor = risk_model.load(path, players=n)
+                self.assertEqual(predictor, payload)
+                self.assertIsNone(risk_model.load(path, players=7-n))
+                board = self.board()
+                board.player_count = n
+                token = risk_model.offline_predictor.set(predictor)
+                try:
+                    c = next(c for c in engine.recommend_discards(board).candidates if c.code == '5s')
+                    safe, other = c.opponent_risks[:2]
+                    self.assertEqual((safe.source, safe.loss), ('rule', 0))
+                    self.assertEqual((other.exposure, other.ron_points), (.5, 3900))
+                finally:
+                    risk_model.offline_predictor.reset(token)
+                damaged = path.with_suffix('.damaged')
+                damaged.write_bytes(risk_model.encode(dict(model=payload, sha256='invalid')))
+                self.assertIsNone(risk_model.load(damaged, players=n))
+                self.assertIsNone(risk_model.load(path.with_suffix('.absent'), players=n))
 
     def test_sanma_feature_seat_winds(self):
         board = self.board()

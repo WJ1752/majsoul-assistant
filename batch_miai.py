@@ -62,13 +62,19 @@ class Actor:
         h = F.linear(self.norm(x), self.w[prefix+'up.weight'])
         return x + F.linear(h.relu_().square_(), self.w[prefix+'down.weight'])
 
-    def temporal(self, x, prefix, ring, slots, ix, angles, blocked):
+    def temporal_inputs(self, x, prefix, angles):
         a = self.a
         heads, kv, d = a.temporal_heads, a.temporal_kv_heads, a.temporal_head_dim
         qkv = F.linear(self.norm(x), self.w[prefix+'qkv.weight']).view(len(x), a.keys, -1, d)
         q, k, v = qkv.split((heads, kv, kv), dim=2)
         q = self.rotate(self.norm(q, prefix+'q_norm'), angles)
         k = self.rotate(self.norm(k, prefix+'k_norm'), angles)
+        return q, k, v
+
+    def temporal(self, x, prefix, ring, slots, ix, angles, blocked):
+        a = self.a
+        heads, kv, d = a.temporal_heads, a.temporal_kv_heads, a.temporal_head_dim
+        q, k, v = self.temporal_inputs(x, prefix, angles)
         ring[slots, :, :, :, ix, :] = torch.stack((k, v), dim=1).bfloat16()
         keys, values = ring.index_select(0, slots).unbind(1)
         q = q.view(len(x), a.keys, kv, heads//kv, d)
@@ -76,7 +82,7 @@ class Actor:
         y = sims.masked_fill_(blocked, -torch.inf).softmax(dim=-1) @ values.float()
         return x + F.linear(y.flatten(2), self.w[prefix+'output.weight'])
 
-    def forward(self, cells, slots, positions):
+    def hidden(self, cells, slots, positions):
         a = self.a
         ids = cells.view(-1, a.slots).long()+1
         emb = F.embedding_bag(ids, self.cells, mode='sum', padding_idx=0)
@@ -92,10 +98,38 @@ class Actor:
             x = self.ffn(x, prefix+'mid_ffn.')
             x = self.spatial(x, prefix+'post_spatial.')
             x = self.ffn(x, prefix+'post_ffn.')
-        y = self.norm(x, 'output_norm')
+        return self.norm(x, 'output_norm')
+
+    def forward(self, cells, slots, positions):
+        a = self.a
+        y = self.hidden(cells, slots, positions)
         tile = F.linear(y[:,:a.tile_keys], self.w['readout.tile.weight'], self.w['readout.tile.bias'])
         other = F.linear(y[:,-1], self.w['readout.global.weight'], self.w['readout.global.bias'])
         return torch.cat((tile.flatten(1), other), dim=1)
+
+
+class SequenceEncoder(Actor):
+    """Encode logged hands in parallel, with the same past-only window as the ring."""
+    def temporal(self, x, prefix, ring, steps, ix, angles, blocked):
+        q, k, v = self.temporal_inputs(x, prefix, angles)
+        a = self.a
+        def time_axis(z):
+            return z.reshape(-1, steps, a.keys, *z.shape[-2:]).permute(0,2,3,1,4)
+        q = time_axis(q)
+        k, v = (time_axis(z.bfloat16().float()).repeat_interleave(
+            a.temporal_heads//a.temporal_kv_heads, dim=2) for z in (k, v))
+        result = F.scaled_dot_product_attention(q, k, v, attn_mask=self.visible)
+        y = result.permute(0,3,1,2,4).reshape(len(x), a.keys, -1)
+        return x + F.linear(y, self.w[prefix+'output.weight'])
+
+    @torch.inference_mode()
+    def encode(self, sequences):
+        batch, steps = sequences.shape[:2]
+        positions = torch.arange(steps, device=self.device)
+        delta = positions[:,None]-positions
+        self.visible = (delta >= 0) & (delta < self.a.window)
+        x = torch.as_tensor(sequences, device=self.device).flatten(0, 1)
+        return self.hidden(x, steps, positions.repeat(batch)).unflatten(0, (batch, steps))
 
 
 class ActorBatch:

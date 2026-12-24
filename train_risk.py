@@ -17,12 +17,13 @@ except ImportError:  # Python < 3.14, for replay tools using mjai
 
 import mahjong_engine as engine
 import risk_model as model
+from tile_codes import CODES, WINDS
 
-CACHE = Path('build-next/risk')
-WINDS = '东南西北'
-CODES = {c: c for c in map(engine.idx34_to_code, range(27))}
-CODES.update({c: f'{i+1}z' for i,c in enumerate('ESWNPFC')})
-CODES.update({f'5{s}r': f'0{s}' for s in 'mps'})
+CACHE = model.EXPERIMENT_ROOT / 'risk'
+
+
+def experiment_file(name):
+    return model.experiment_path(CACHE / name)
 
 
 def require(condition, reason):
@@ -208,7 +209,7 @@ def process(job):
         stats[split]+=1
     for split,rows in parts.items():
         if rows:
-            np.asarray(rows,dtype='<u2').tofile(CACHE/f'{split}-{number:05}.bin')
+            np.asarray(rows,dtype='<u2').tofile(experiment_file(f'{split}-{number:05}.bin'))
     return name,stats
 
 
@@ -218,7 +219,7 @@ def init_worker():
 
 def extract(paths,workers):
     audit = {}
-    CACHE.mkdir(parents=True,exist_ok=True)
+    model.experiment_path(CACHE).mkdir(parents=True,exist_ok=True)
     for f in CACHE.glob('*-?????.bin'):
         if f.stem.split('-')[0] in ('train','valid','test'):
             f.unlink()
@@ -227,7 +228,7 @@ def extract(paths,workers):
             audit[name]['counts'].update(stats)
             if n%20==0:
                 print(n,name,audit[name]['counts'],flush=True)
-    (CACHE/'audit.json').write_text(json.dumps(audit,indent=2))
+    experiment_file('audit.json').write_text(json.dumps(audit,indent=2))
     print(audit,flush=True)
 
 
@@ -275,7 +276,7 @@ def fit(x,y,v,w,kind):
     train = lgb.Dataset(x,label=(y>0) if binary else y,weight=weights,feature_name=list(model.FEATURES))
     valid = lgb.Dataset(v,label=(w>0) if binary else w,reference=train)
     result = lgb.train(params,train,160,[valid],callbacks=[lgb.early_stopping(15),lgb.log_evaluation(20)])
-    result.save_model(str(CACHE/(kind+'.txt')))
+    result.save_model(str(experiment_file(kind+'.txt')))
     return result
 
 
@@ -307,7 +308,7 @@ def train():
     report['base_prob'] = float((y>0).sum()/report['train']['rows'])
     report['base_points'] = float(y[y>0].mean())
     report['trees'] = [classifier.best_iteration,points.best_iteration]
-    (CACHE/'fit.json').write_text(json.dumps(report,indent=2))
+    experiment_file('fit.json').write_text(json.dumps(report,indent=2))
     print('trained',report['trees'],report['calibration'])
 
 
@@ -319,11 +320,11 @@ def evaluate():
     report = json.loads((CACHE/'fit.json').read_text())
     x,y = read_split('test', report)
     ron = y>0
-    boosters = {k:lgb.Booster(model_file=str(CACHE/(k+'.txt'))) for k in ('binary','regression')}
+    boosters = {k:lgb.Booster(model_file=str(experiment_file(k+'.txt'))) for k in ('binary','regression')}
     payload = dict(version=1, features=model.FEATURES, calibration=report['calibration'],
                    **{k:forest(b) for k,b in boosters.items()})
     encoded = model.encode(dict(model=payload,sha256=hashlib.sha256(model.encode(payload)).hexdigest()))
-    temp = CACHE/'ron4.json'
+    temp = experiment_file('ron4.json')
     temp.write_bytes(encoded)
     model.load.cache_clear()
     loaded = model.load(temp)
@@ -366,10 +367,8 @@ def evaluate():
         if group.any():
             report['bins'].append([l,r,int(group.sum()),float(prob[group].mean()),float(ron[group].mean())])
     report['model_sha256'] = hashlib.sha256(encoded).hexdigest()
-    (CACHE/'report.json').write_text(json.dumps(report,indent=2))
+    experiment_file('report.json').write_text(json.dumps(report,indent=2))
     require(all(report['model'][k]<report['rule'][k] for k in ('log_loss','brier','points_rmse','loss_rmse')), 'failed baseline')
-    model.MODEL_PATH.write_bytes(encoded)
-    Path('risk_report.json').write_text(json.dumps(report,indent=2)+'\n')
 
 
 if __name__=='__main__':

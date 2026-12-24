@@ -358,7 +358,7 @@ def _job(game, opponent=None):
     return digest, stats, None
 
 
-def evaluate(paths, factory, *, start=0, count=1, split=None, workers=1, batch_size=0):
+def evaluate(paths, factory, *, start=0, count=1, split=None, workers=1, batch_size=0, cache=None):
     """Evaluate factory() on the same validated games regardless of worker count."""
     if workers < 1 or batch_size < 0 or (batch_size and workers != 1):
         raise ValueError('Use a single process for batched evaluation')
@@ -368,6 +368,11 @@ def evaluate(paths, factory, *, start=0, count=1, split=None, workers=1, batch_s
     def ordered_records():
         for digest, events in sample_games(paths, audit, start=start, count=count, split=split):
             order[digest] = len(order)
+            if cache and (cache/f'{digest}.json').is_file():
+                stats = Counter(json.loads((cache/f'{digest}.json').read_bytes()))
+                games.append(dict(sha256=digest, **summarize(stats)))
+                totals.update(stats)
+                continue
             yield digest, events
 
     records = ordered_records()
@@ -393,7 +398,10 @@ def evaluate(paths, factory, *, start=0, count=1, split=None, workers=1, batch_s
                 continue
             games.append(dict(sha256=digest, **summarize(stats)))
             totals.update(stats)
-            if batch_size and len(games) % 16 == 0:
+            if cache:
+                from arena import write_json
+                write_json(cache/f'{digest}.json', stats)
+            if (batch_size or cache) and len(games) % 16 == 0:
                 print('Replayed', len(games), 'of', count, flush=True)
         if workers == 1 and hasattr(opponent, 'model'):
             audit['inference'] = dict(opponent.model.stats)
@@ -412,6 +420,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('archives', type=Path, nargs='+')
     parser.add_argument('--model', type=Path, required=True)
+    parser.add_argument('--screen', action='store_true', help='Use the visible desktop actor')
+    parser.add_argument('--cache', type=Path, help='Checkpoint a native desktop replay by game hash')
     parser.add_argument('--policy', type=Path)
     parser.add_argument('--batch-size', type=int, default=0)
     parser.add_argument('--device', choices=('cpu','cuda'), default='cuda')
@@ -426,11 +436,33 @@ def main(argv=None):
         parser.error('start must be nonnegative and count and workers must be positive')
     if args.output and args.output.exists():
         parser.error('Choose a new report path')
-    factory = partial(EventOpponent, args.model, args.policy, bot=args.bot,
-                      batch_size=args.batch_size, device=args.device)
+    identity = dict(bot=args.bot, model_sha256=hashlib.sha256(args.model.read_bytes()).hexdigest())
+    if args.screen:
+        from arena import actor_files, digest, write_json
+        from screen_opponent import ScreenOpponent
+        if args.policy or args.bot != 'A' or args.batch_size:
+            parser.error('Native desktop replay requires a standalone actor file')
+        factory = partial(ScreenOpponent, args.model, replay=True)
+        identity.update(inference='native-visible', actor_files=actor_files(),
+                        replay_sha256=digest(Path(__file__)))
+        if args.cache:
+            args.cache.mkdir(exist_ok=True, parents=True)
+            path = args.cache/'identity.json'
+            if path.exists():
+                if json.loads(path.read_bytes()) != identity:
+                    parser.error('Replay identity changed. Choose a new cache.')
+            elif any(args.cache.iterdir()):
+                parser.error('Unidentified replay cache')
+            else:
+                write_json(path, identity)
+    else:
+        if args.cache:
+            parser.error('Checkpointing requires --screen')
+        factory = partial(EventOpponent, args.model, args.policy, bot=args.bot,
+                          batch_size=args.batch_size, device=args.device)
     report = evaluate(args.archives, factory, start=args.start, count=args.count,
-                      split=args.split, workers=args.workers, batch_size=args.batch_size)
-    report.update(bot=args.bot, model_sha256=hashlib.sha256(args.model.read_bytes()).hexdigest())
+                      split=args.split, workers=args.workers, batch_size=args.batch_size, cache=args.cache)
+    report.update(identity)
     if args.policy:
         report['policy_sha256'] = hashlib.sha256(args.policy.read_bytes()).hexdigest()
     if args.output:

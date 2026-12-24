@@ -28,14 +28,13 @@ class ReviewExport:
                            weights=dict(zip(FEATURES, planner.weights)),
                            guide={
             'task': '按当时可见信息分析关键选择、攻守、进张和点击异常。引用事件序号，区分识别误差和策略问题。',
-            'aggression': '每条事件的攻守偏好，-10 最偏防守，0 均衡，10 最偏进攻。调整仅改变评分权重。',
             'expectation': '候选的 tenpai_samples 为达到有役听牌或自摸和牌的样本数，complete_samples 为自摸和牌的样本数，均以 forecast_samples 为分母。completion_turns 为和牌样本所用自摸巡数之和。分母为零时无估计。按役种校验自摸。仅评分按对手先和风险折现，样本数不折现，不代表实战胜率。',
             'tiles': 'm万 p筒 s索 z字，0为赤五，1z至7z依次为东南西北白发中。',
-            'opponent_risks': '按对手拆分。seat 为相对座位，danger 为危险度，source 为 ron3-selfplay-v1 或 ron4-v1 时 exposure 为对应模型预测的对该家放铳概率，rule 时为规则权重，ron_points 为放铳给该家时的估点，模型判定无风险时置零。loss 为两者乘积。均为预测，不能作为实际输赢标签。',
+            'opponent_risks': '按对手拆分。seat 为相对座位，danger 为危险度，桌面端 exposure 为规则估计的风险权重，ron_points 为放铳给该家时的估点，loss 为两者乘积。均为预测，不能作为实际输赢标签。',
             'seats': '从自家起按出牌顺序排列，只读 player_count 个座位。board 为本帧读数，match 会沿用本局上次可靠读数。remaining 为距 All Last 局数，-1 表示未知。',
             'score_source': 'frame 单帧校验，consensus 多帧一致，inferred 按总分推算一席，history 本局沿用，unknown 未确认。board.score_reads 为分席读数，空值表示未识别。',
             'events': '按时间记录变化。board_id 指最近一次识别快照。coverage 为牌面覆盖，preview 为预演，withheld 为未执行，cancelled 为点击取消。sent 和 retry 只表示已发送输入，confirmed 才是后续观察确认。可能漏帧，无法推断暗牌或未记录的结果。',
-            'scores': 'shanten 牌形向听，ukeire 同向听下有役进张，route_shanten 有役路线向听（99 表示未找到），route_ukeire 有役路线进张，danger 为危险度，deal_in_points 为按各家风险加权的放铳损失估值（点，预测依据见 source），est_points 为自己估点，adaptive_score 为推演分（非概率）。forecast 为自摸进展评分，非胜率。forecast_depth 为每组最多自摸巡数，forecast_samples 为所有候选共同完成的组数。plan 为空时未用智能评分。候选未过滤立直、食替等限制，以 decision 为准。',
+            'scores': 'shanten 牌形向听，ukeire 同向听下有役进张，route_shanten 有役路线向听（99 表示未找到），route_ukeire 有役路线进张，danger 为危险度，deal_in_points 为按各家风险加权的放铳损失估值，est_points 为自己估点。policy_probability 表示本次动作与切牌组合的模型概率，覆盖分 adaptive_score 将其换算为百分制。空值表示没有对应模型概率。不得据此推算胜率。实际操作以 decision 为准。',
             'feedback': '如证据充分，可另附以下格式 JSON，仅调整有证据支持的项。正数增强偏好，单次每项 -1 至 1。',
             'example': {'schema': 'advisor.feedback.v1', 'delta': dict.fromkeys(FEATURES, 0)},
         })
@@ -44,7 +43,7 @@ class ReviewExport:
         action = session.decision
         confirmed = session.confirmed
         key = (session.round.number, session.phase, session.prompts, session.clicks,
-               message, session.last_board_key, action, confirmed, session.input_status, session.planner.aggression)
+               message, session.last_board_key, action, confirmed, session.input_status)
         recognition = getattr(session, 'recognition', None)
         key += (recognition, session.planner.match.scores)
         if key == self.previous:
@@ -52,7 +51,6 @@ class ReviewExport:
         self.previous = key
         seq = len(self.events) + 1
         event = dict(id=seq, at=_now(), round=session.round.number, phase=session.phase,
-                     aggression=session.planner.aggression,
                      prompts=session.prompts, message=message, clicks=session.clicks, retries=session.retries)
         if recognition:
             event['recognition'] = recognition

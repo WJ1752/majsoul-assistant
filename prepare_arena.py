@@ -52,9 +52,11 @@ def fetch(path, url, expected, length=None):
     print('Verified', path, flush=True)
 
 
-def mikiri():
+def mikiri(*, desktop=False, alternate=False):
     folder = ROOT/'mikiri'
     for name, checksum in WEIGHTS.items():
+        if (desktop and name.endswith('.safetensors')) or ('-H-' in name and not alternate):
+            continue
         fetch(folder/name, MIKIRI+name, checksum)
     for name, checksum in BINDING.items():
         local = 'bindings/LICENSE' if name == 'LICENSE' else name
@@ -126,11 +128,16 @@ def additional_opponents():
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--desktop', action='store_true', help='Runtime and bindings only, no teacher or opponents')
+    parser.add_argument('--alternate', action='store_true', help='Also prepare the alternate 4p teacher for check_actor')
     parser.add_argument('--data', action='store_true', help='Include the four throne archive prefixes')
     parser.add_argument('--opponents', action='store_true', help='Also fetch Hakugin V8 and Mortal S42 for offline research')
     args = parser.parse_args()
-    mikiri()
-    mortal()
+    if args.desktop and (args.data or args.opponents or args.alternate):
+        parser.error('--desktop cannot be combined with external evaluation data')
+    mikiri(desktop=args.desktop, alternate=args.alternate)
+    if not args.desktop:
+        mortal()
     if args.opponents:
         additional_opponents()
     if args.data:

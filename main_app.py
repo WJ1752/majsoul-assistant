@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from copy import copy
 import threading
 import time
@@ -17,10 +18,9 @@ import win32gui
 from overlay import ScoreOverlay
 from autoplay import Settings
 from autoplay_session import AutoplaySession
-from adaptive import Planner
-from discard_policy import load_policy
+from screen_actor import DesktopActors
 from dashboard import Dashboard, PANEL, TEXT
-from board_recognizer import BoardRecognizer, resource_path
+from board_recognizer import BoardRecognizer
 from screen_capture import GameTarget, StopHotkey, capture_rect, list_candidate_windows, stop_key_down
 
 
@@ -46,8 +46,6 @@ class MajsoulAdvisorApp:
         style.map('TCombobox', fieldbackground=[('readonly', PANEL)], foreground=[('readonly', TEXT)],
                   selectbackground=[('readonly', PANEL)], selectforeground=[('readonly', TEXT)])
         self.dashboard = Dashboard(self)
-        self._aggression = self.dashboard.prefs.aggression
-        self._style_changed = False
         self.dashboard.show()
         self._discover()
         self._start_monitor_thread()
@@ -83,13 +81,7 @@ class MajsoulAdvisorApp:
             settings = Settings(preview=self.preview_var.get(), coverage=self.coverage_var.get())
             if settings.coverage and not self.overlay:
                 self.overlay = ScoreOverlay()
-            paths = {n: os.getenv(f'MAJSOUL_POLICY_{n}') for n in (3, 4)}
-            if self.dashboard.shape4_var.get():
-                paths[4] = resource_path('models/offline/shape4/discard4.json')
-            policies = {n: load_policy(path, n) for n, path in paths.items() if path}
-            planner = Planner(weights=self.dashboard.prefs.weights, aggression=self._aggression,
-                              policies=policies)
-            session = AutoplaySession(self.recognizer, settings, planner=planner)
+            session = AutoplaySession(self.recognizer, settings, actor=DesktopActors())
             self._stop_hotkey = StopHotkey()
         except Exception as exc:
             self.dashboard.live = f'启动失败 · {exc}'
@@ -97,7 +89,6 @@ class MajsoulAdvisorApp:
             return
         with self._cfg_lock:
             self._autoplay = (session, self.target)
-            self._style_changed = False
         self.dashboard.update(session, '请切回雀魂前台', None)
 
     def _stop_autoplay(self, message='已停止'):
@@ -113,19 +104,6 @@ class MajsoulAdvisorApp:
     def _autoplay_setting_changed(self):
         self._stop_autoplay('已切换设置，请重新开启')
         self.dashboard.refresh()
-
-    def _set_aggression(self, value):
-        with self._cfg_lock:
-            self._aggression = value
-            if self._autoplay is None:
-                return
-            # A fresh binding rejects clicks and queued UI updates from the
-            # previous calculation without losing round or input history.
-            session, target = self._autoplay
-            self._autoplay = (session, target)
-            self._style_changed = True
-        if self.overlay:
-            self.overlay.hide()
 
     def _start_monitor_thread(self):
         threading.Thread(target=self._monitor_thread_fn, daemon=True).start()
@@ -181,10 +159,6 @@ class MajsoulAdvisorApp:
         with self._cfg_lock:
             if self._autoplay is not binding:
                 return
-            if self._style_changed:
-                session.planner.aggression = self._aggression
-                session.preview_key = session.coverage_cache = None
-                self._style_changed = False
 
         def active():
             with self._cfg_lock:
@@ -241,7 +215,6 @@ class MajsoulAdvisorApp:
 
     def on_close(self):
         self.stop_event.set()
-        self.dashboard.save_style()
         self._stop_autoplay()
         try:
             if self.overlay:
@@ -253,6 +226,15 @@ class MajsoulAdvisorApp:
 
 
 def main():
+    if sys.argv[1:] == ['--self-check']:
+        from screen_actor import self_check
+        try:
+            self_check()
+        except Exception as exc:
+            if sys.stderr:
+                print(exc, file=sys.stderr)
+            raise SystemExit(1)
+        return
     root = tk.Tk()
     app = MajsoulAdvisorApp(root)
     root.mainloop()

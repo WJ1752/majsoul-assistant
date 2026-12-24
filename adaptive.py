@@ -62,22 +62,14 @@ class Match:
 
 
 FEATURES = ('low_shanten', 'ukeire', 'safety', 'points', 'forecast', 'avoid_furiten')
-MAX_AGGRESSION = 10
-
-
-def checked_aggression(value):
-    if type(value) is not int or not -MAX_AGGRESSION <= value <= MAX_AGGRESSION:
-        raise ValueError('攻守偏好必须是 -10 到 10 之间的整数')
-    return value
 
 
 class Preferences:
-    """Store the manual play style independently of external feedback history."""
+    """Store external feedback weights and their undo history."""
 
     def __init__(self, path=None):
         self.path = Path(path) if path is not None else Path.home() / '.majsoul-advisor' / 'preferences.json'
         self.weights = (0.0,) * len(FEATURES)
-        self.aggression = 0
         self.history = [dict(zip(FEATURES, self.weights))]
         self.error = ''
         self._load()
@@ -98,7 +90,6 @@ class Preferences:
                 if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
                     raise ValueError('偏好权重格式无效')
                 values.append(float(value))
-            self.aggression = checked_aggression(data.get('aggression', 0))
             self.weights = tuple(values)
             history = data.get('history')
             self.history = history if isinstance(history, list) and history else [dict(zip(FEATURES, self.weights))]
@@ -110,7 +101,6 @@ class Preferences:
     def _write(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         data = {'schema': 'advisor.preferences.v1',
-                'aggression': self.aggression,
                 'weights': dict(zip(FEATURES, self.weights)),
                 'history': self.history}
         payload = json.dumps(data, ensure_ascii=False, allow_nan=False, indent=2)
@@ -122,17 +112,6 @@ class Preferences:
             temp.replace(self.path)
         finally:
             temp.unlink(missing_ok=True)
-
-    def set_aggression(self, value):
-        if self.error:
-            raise ValueError(self.error)
-        previous = self.aggression
-        self.aggression = checked_aggression(value)
-        try:
-            self._write()
-        except (OSError, TypeError, ValueError):
-            self.aggression = previous
-            raise
 
     def update(self, feedback):
         if self.error:
@@ -311,10 +290,9 @@ def forecast(board, advice, deadline, samples=32):
 
 
 class Planner:
-    def __init__(self, match=Match(), weights=(0.,)*6, aggression=0, *, policies=None):
+    def __init__(self, match=Match(), weights=(0.,)*6, *, policies=None):
         self.policies = policies if policies is not None else {}
         self.weights = weights
-        self.aggression = checked_aggression(aggression)
         self.reset_round()
         self.match = match
 
@@ -397,7 +375,6 @@ class Planner:
         match = self.match
         pressure, label = match.pressure(board.player_count)
         advice.pressure = pressure
-        advice.aggression = bias = self.aggression / MAX_AGGRESSION
         if not advice.candidates:
             return
         dealer_bonus = 1.12 if match.dealer is True else 1.0
@@ -412,10 +389,7 @@ class Planner:
             loss = .009 * c.deal_in_points * (1 + .3 * pressure)
             progress = 22 * c.forecast
             score = c.balanced_score + bonus + value - risk * c.danger - loss + progress
-            # The engine has already charged defense_weight * danger. Adjust
-            # the combined penalty once, leaving raw forecasts and risks intact.
-            defense = max(0., advice.defense_weight + risk) * c.danger + loss
-            c.adaptive_score = round(score + bias * (.45 * defense + .20 * (value + progress)), 2)
+            c.adaptive_score = round(score, 2)
         advice.adaptive_best = max(advice.candidates, key=lambda c: (c.adaptive_score, c.eff_score, -c.danger))
         n = advice.forecast_samples
         search = f'{advice.forecast_depth}巡 · {n}组样本' if n else '静态评分'

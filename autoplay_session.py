@@ -12,11 +12,12 @@ from match_state import RoundTracker
 from table_context import ScoreTracker
 
 from action_recognizer import ActionRecognizer, center, discard_box, picker_point
-from autoplay import Action, Settings, compatible_buttons, decide, offered_tile, valid_hand
+from autoplay import Action, Settings, _wait_for_win, compatible_buttons, decide, offered_tile, valid_hand
 from board_recognizer import BoardRecognizer, RecognitionResult
 from mahjong_engine import CandidateEval, build_visible34, code_to_34, recommend_discards
 from review_export import ReviewExport
 from overlay import markers
+from screen_events import IncompleteBoard
 
 
 @dataclass
@@ -142,7 +143,7 @@ def _restore_melds(before, board, call):
 
 class AutoplaySession:
     def __init__(self, recognizer: BoardRecognizer, settings: Settings,
-                  theme='auto', mode='auto', burst=True, planner=None):
+                  theme='auto', mode='auto', burst=True, planner=None, actor=None):
         self.recognizer = recognizer
         self.settings = settings
         self.theme = theme
@@ -163,10 +164,16 @@ class AutoplaySession:
         self.prior_round = None
         self.replacement_hand = None
         self.planner = planner or Planner()
+        self.actor = actor
         # Keep a structured event stream for external AI analysis.  The UI does
         # not show a replay editor, but callers can still save this data or use
         # the automatic stop export performed by the dashboard.
         self.review = ReviewExport(settings, self.planner)
+        if actor is not None:
+            self.review.header['actor_sha256'] = getattr(actor, 'hashes', {})
+            self.review.header.pop('weights')
+            self.review.header['guide'].pop('feedback')
+            self.review.header['guide'].pop('example')
         self.last_scan = float('-inf')
         self.last_board_key = None
         self.recheck_river = False
@@ -176,6 +183,7 @@ class AutoplaySession:
         self.input_status = 'withheld'
         self.current_record = self.previous_record = None
         self.waiting_hand = ()
+        self.rest_key = None
         self.confirmed = None
         self.preview_key = None
         self.coverage_cache = None
@@ -186,6 +194,7 @@ class AutoplaySession:
         self.meld_history = self.invalid_since = None
         self.current_record = self.previous_record = None
         self.waiting_hand = ()
+        self.rest_key = None
         self.pending = self.last_key = self.button_attempt = self.discard_attempt = None
         self.last_board_key = None
         self.recheck_river = False
@@ -195,6 +204,8 @@ class AutoplaySession:
             self.prior_round = (self.planner.players, self.planner.seat_wind, self.planner.round_label,
                                 self.planner.match.remaining, monotonic())
         self.planner.reset_round()
+        if self.actor is not None:
+            self.actor.reset()
 
     def _carry_round(self, board):
         # Carry only the schedule, never scores. A dealer repeat leaves the
@@ -520,13 +531,14 @@ class AutoplaySession:
             self.button_attempt = button = None
             self.last_key = None
         if self.settings.passive:
-            preview_key = (board_key, frozenset(buttons), self.planner.aggression)
+            preview_key = (board_key, frozenset(buttons))
             if self.preview_key == preview_key and self.last_key:
                 if self.settings.coverage and self.coverage_cache:
                     self.scores = markers(rec.hand_boxes, *self.coverage_cache)
                 return self.last_status
             self.preview_key = None
         if not drawing and not buttons:
+            self.rest_key = (Counter(hand), board.melds[0], board.player_count)
             if board_key != self.last_board_key:
                 self.last_board_key = board_key
                 self.analysis = (frames[-1], rec, recommend_discards(effective), (monotonic()-start)*1000)
@@ -553,7 +565,7 @@ class AutoplaySession:
             return '补牌未确认，请接手'
         advice = recommend_discards(effective)
         self.last_board_key = board_key
-        if self.settings.strategy == '智能推演':
+        if self.actor is None and self.settings.strategy == '智能推演':
             # Calls and replacement draws can require additional hand scoring
             # after search. Reserve 0.8 seconds for that work and fresh-frame
             # validation, plus another 0.3 seconds for a full retry scan.
@@ -595,8 +607,24 @@ class AutoplaySession:
             return '等待补牌'
         if self.replacement_hand and advice.current_shanten < 0 and 'tsumo' not in buttons:
             return '等待补牌自摸提示'
-        offered = offered_tile(board, buttons, self.planner.last_discard_seat)
-        action = decide(effective, advice, buttons, self.settings, offered, previous, planner=self.planner)
+        if self.actor is not None:
+            if (drawing and not previous and advice.current_shanten < 0
+                    and 'tsumo' not in buttons and _wait_for_win(effective)):
+                return '等待自摸提示'
+            try:
+                # A stable 13-tile stage can establish a true draw even if the
+                # river order is interrupted by a missed opponent meld.
+                confirmed_draw = bool(drawing and not previous and not buttons and not board.riichi[0]
+                    and board.dora_indicators and effective.seat_wind and board.wall_remaining is not None
+                    and self.rest_key == (Counter(hand[:-1]), board.melds[0], board.player_count)
+                    and Counter(self.waiting_hand) == Counter(hand[:-1]))
+                action = self.actor.decide(effective, buttons, previous, advice, confirmed_draw=confirmed_draw)
+            except IncompleteBoard:
+                return '牌面历史未确认，等待复核'
+            self.analysis = (frames[-1], rec, advice, (monotonic()-start)*1000)
+        else:
+            offered = offered_tile(board, buttons, self.planner.last_discard_seat)
+            action = decide(effective, advice, buttons, self.settings, offered, previous, planner=self.planner)
         self.decision = action
         if not action:
             return '等待可确认的操作'
@@ -634,12 +662,12 @@ class AutoplaySession:
         _, checked = self.recognizer.recognize_hand_quick(fresh, rec.detected_theme)
         if not _same_hand(rec.hand_boxes, checked):
             return '手牌已变化，正在复核'
-        if retry:
+        if retry or (self.actor is not None and action.kind in ('chi', 'pon', 'kan')):
             # The same prompts can reappear on another player's discard.
             latest = self.recognizer.recognize_frames([fresh], theme_pref=self.theme,
                 mode_pref=mode, hint_theme=rec.detected_theme)
             if table_key(latest.board) != board_key[1] or not _same_hand(checked, latest.hand_boxes):
-                return '牌桌有变化，已取消重试'
+                return '牌桌有变化，已取消重试' if retry else '牌桌有变化，已取消鸣牌'
             fresh = grab()
             if fresh is None or fresh.shape != frame.shape:
                 return '画面已变化，已取消重试'

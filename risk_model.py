@@ -1,4 +1,5 @@
-"""Three- and four-player ron forecasts. Shared visible-only features and portable tree inference."""
+"""Visible-only features and portable ron trees for offline experiments."""
+from contextvars import ContextVar
 from functools import lru_cache
 import hashlib
 import json
@@ -60,21 +61,30 @@ def sanma_features(board, p, tile, red, visible, doras, danger, rule_points):
         board.kita[p], int(tile in (0, 8)))
 
 
-MODEL_PATH = Path(__file__).resolve().parent / 'assets' / 'ron4.json'
+# A duel seat and its nested call previews share a predictor only during that decision.
+offline_predictor = ContextVar('offline_ron_predictor', default=None)
+EXPERIMENT_ROOT = Path(__file__).resolve().parent / 'build-next'
+
+
+def experiment_path(path):
+    """Keep risk training artifacts inside this checkout's build-next directory."""
+    path = Path(path).resolve()
+    if EXPERIMENT_ROOT not in path.parents or (path.is_file() and path.stat().st_nlink > 1):
+        raise ValueError(f'Expected an unshared output under build-next: {path}')
+    return path
 
 
 def encode(payload):
     return json.dumps(payload, separators=(',',':'), allow_nan=False).encode('ascii')
 
 
-SANMA_PATH = MODEL_PATH.with_name('ron3.json')
-
-
 @lru_cache(maxsize=2)
-def load(path=MODEL_PATH, *, players=4):
+def load(path=None, *, players=4):
+    if path is None:
+        return None
     expected = SANMA_FEATURES if players == 3 else FEATURES
     try:
-        packet = json.loads(path.read_bytes())
+        packet = json.loads(Path(path).read_bytes())
         model = packet['model']
         if (packet['sha256'] == hashlib.sha256(encode(model)).hexdigest()
                 and model['version'] == 1 and tuple(model['features']) == expected

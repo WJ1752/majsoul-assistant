@@ -9,11 +9,10 @@ import numpy as np
 from scipy.special import expit
 from scipy.stats import rankdata
 
-from selfplay import META, ROOT
+from selfplay import META, ROOT, candidate_path
 import risk_model as model
 from train_risk import calibrate, forest, require
 
-PROJECT = Path(__file__).resolve().parent
 SEED_RANGE = {3: (310000, 311800), 4: (410000, 410480)}
 REPLACEMENT_METRICS = ('brier', 'logloss', 'expected_loss_rmse', 'conditional_points_rmse')
 
@@ -125,10 +124,10 @@ def fit(data, fold, n, kind, fc):
 
 
 def export(n, boosters, calibration, path):
+    path = model.experiment_path(path)
     payload = dict(version=1, features=list(feature_names(n)), calibration=calibration,
                    binary=forest(boosters[0]), regression=forest(boosters[1]))
     packet = dict(model=payload, sha256=hashlib.sha256(model.encode(payload)).hexdigest())
-    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(model.encode(packet))
     model.load.cache_clear()
@@ -154,15 +153,21 @@ def evaluate(data, fold, n, candidate_path, baseline_path, seed_range, data_dir=
     require(eligible.any(), 'final holdout contains no nonzero rule-risk rows')
     model.load.cache_clear()
     candidate = model.load(Path(candidate_path), players=n)
-    baseline = model.load(Path(baseline_path), players=n)
     require(candidate is not None, f'invalid candidate model {candidate_path}')
-    require(baseline is not None, f'invalid packaged model {baseline_path}')
-    predictions = {'model': predict_batch(candidate, x), 'packaged_model': predict_batch(baseline, x),
+    predictions = {'model': predict_batch(candidate, x),
                    'baseline': (data[holdout, -4], data[holdout, -3])}
+    comparison = {}
+    if baseline_path is not None:
+        baseline_path = Path(baseline_path)
+        baseline = model.load(baseline_path, players=n)
+        require(baseline is not None, f'invalid comparison model {baseline_path}')
+        # Preserve the existing report keys for explicit two-model comparisons.
+        predictions['packaged_model'] = predict_batch(baseline, x)
+        comparison = dict(packaged_model_path=str(baseline_path),
+                          packaged_model_sha256=hashlib.sha256(baseline_path.read_bytes()).hexdigest())
     result = {name: metrics(y[eligible], p[eligible], c[eligible])
               for name, (p, c) in predictions.items()}
-    checks = replacement_checks(result['model'],
-                                {name: result[name] for name in ('packaged_model', 'baseline')})
+    checks = replacement_checks(result['model'], {k: v for k, v in result.items() if k != 'model'})
     start, end = seed_range
     partitions = {}
     for name, folds in (('fit', range(7)), ('early_stop', (7,)), ('calibration', (8,)), ('test', (9,))):
@@ -172,8 +177,7 @@ def evaluate(data, fold, n, candidate_path, baseline_path, seed_range, data_dir=
                                 rows=int(selected.sum()),
                                 positive_label_rows=int(np.count_nonzero(data[selected, -1] > 0)))
     return dict(model_sha256=hashlib.sha256(Path(candidate_path).read_bytes()).hexdigest(),
-                packaged_model_sha256=hashlib.sha256(Path(baseline_path).read_bytes()).hexdigest(),
-                model_path=str(candidate_path), packaged_model_path=str(baseline_path), **result,
+                model_path=str(candidate_path), **comparison, **result,
                 all_holdout_rows={name: metrics(y, p, c) for name, (p, c) in predictions.items()},
                 training=dict(data_dir=str(ROOT / (data_dir or f'data{n}')),
                               data_seeds=[start, end], feature_count=fc, rows_all_folds=len(data),
@@ -193,36 +197,9 @@ def evaluate(data, fold, n, candidate_path, baseline_path, seed_range, data_dir=
 
 
 def write_report(path, report):
+    path = model.experiment_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + '\n', encoding='utf8')
-
-
-def publish(n, candidate_path, report):
-    require(n == 3, 'publishing from this trainer supports sanma only')
-    require(report['validation']['replacement_eligible'],
-            'candidate did not improve every replacement metric against the packaged model and stored policy')
-    data = Path(candidate_path).read_bytes()
-    require(hashlib.sha256(data).hexdigest() == report['model_sha256'], 'candidate changed since evaluation')
-    target, target_report = model.SANMA_PATH, PROJECT / 'risk_report_sanma.json'
-    old_data, old_report = target.read_bytes(), target_report.read_bytes()
-    require(hashlib.sha256(old_data).hexdigest() == report['packaged_model_sha256'],
-            'packaged model changed since evaluation')
-    backups = ROOT / 'backups'
-    backups.mkdir(parents=True, exist_ok=True)
-    for name, content in (('ron3', old_data), ('risk_report_sanma', old_report)):
-        (backups / f'{name}-{hashlib.sha256(content).hexdigest()}.json').write_bytes(content)
-    try:
-        target.with_suffix('.tmp').write_bytes(data)
-        target_report.with_suffix('.tmp').write_text(
-            json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + '\n', encoding='utf8')
-        target.with_suffix('.tmp').replace(target)
-        target_report.with_suffix('.tmp').replace(target_report)
-    except OSError:
-        target.write_bytes(old_data)
-        target_report.write_bytes(old_report)
-        raise
-    finally:
-        model.load.cache_clear()
 
 
 def main(argv=None):
@@ -230,11 +207,10 @@ def main(argv=None):
     parser.add_argument('--players', nargs='+', type=int, choices=(3, 4), default=(3, 4))
     parser.add_argument('--data-dir', help='corpus folder below build-next/selfplay')
     parser.add_argument('--seeds', nargs=2, type=int, metavar=('START', 'END'))
-    parser.add_argument('--model-output', type=Path, help='candidate output, separate from packaged assets')
+    parser.add_argument('--model-output', type=Path, help='candidate output under build-next')
     parser.add_argument('--evaluate-model', type=Path, help='evaluate an existing candidate without fitting')
-    parser.add_argument('--baseline-model', type=Path, help='comparison model, defaults to packaged assets')
-    parser.add_argument('--report', type=Path, help='candidate report, defaults beside the candidate')
-    parser.add_argument('--publish', action='store_true', help='publish sanma after replacement checks pass')
+    parser.add_argument('--baseline-model', type=Path, help='also compare against this explicit model')
+    parser.add_argument('--report', type=Path, help='candidate report under build-next')
     args = parser.parse_args(argv)
     custom = (args.data_dir, args.seeds, args.model_output, args.evaluate_model, args.baseline_model, args.report)
     if any(custom) and len(args.players) != 1:
@@ -243,20 +219,22 @@ def main(argv=None):
         parser.error('player counts must be unique')
     if args.evaluate_model and args.model_output:
         parser.error('--evaluate-model cannot be combined with --model-output')
-    if args.publish and (args.players != [3] or args.baseline_model):
-        parser.error('--publish requires --players 3 and the packaged baseline')
-    protected = {p.resolve() for p in (model.SANMA_PATH, model.MODEL_PATH,
-                                      PROJECT / 'risk_report_sanma.json', PROJECT / 'risk_report.json')}
-    for path in (args.model_output, args.report):
-        if path and path.resolve() in protected:
-            parser.error('candidate artifacts must have separate paths from packaged models and reports')
     for n in args.players:
-        path = args.evaluate_model or args.model_output or ROOT / f'ron{n}-selfplay-candidate.json'
-        baseline_path = args.baseline_model or (model.SANMA_PATH if n == 3 else model.MODEL_PATH)
-        report_path = args.report or path.with_suffix('.report.json')
-        if report_path.resolve() in protected or report_path.resolve() in (path.resolve(), baseline_path.resolve()):
-            parser.error('candidate report must have a separate path from all models and packaged reports')
-        if not args.evaluate_model and path.resolve() == baseline_path.resolve():
+        baseline_path = args.baseline_model.resolve() if args.baseline_model else None
+        try:
+            if args.evaluate_model:
+                path = args.evaluate_model.resolve()
+            else:
+                path = model.experiment_path(args.model_output) if args.model_output else candidate_path(n)
+            default_report = path.with_suffix('.report.json')
+            if model.EXPERIMENT_ROOT not in path.parents:
+                default_report = ROOT / default_report.name
+            report_path = model.experiment_path(args.report or default_report)
+        except ValueError as exc:
+            parser.error(str(exc))
+        if report_path in (path, baseline_path):
+            parser.error('candidate report must have a separate path from all models')
+        if not args.evaluate_model and path == baseline_path:
             parser.error('candidate output must differ from the comparison model')
         seed_range = args.seeds or SEED_RANGE[n]
         data, fold = collect(n, args.data_dir, seed_range)
@@ -272,10 +250,9 @@ def main(argv=None):
         write_report(report_path, report)
         print(json.dumps(dict(players=n, candidate=str(path), report=str(report_path),
                               replacement_eligible=report['validation']['replacement_eligible'],
-                              model=report['model'], packaged_model=report['packaged_model']), ensure_ascii=False),
+                              model=report['model'], baseline=report['baseline'],
+                              packaged_model=report.get('packaged_model')), ensure_ascii=False),
               flush=True)
-        if args.publish:
-            publish(n, path, report)
     return 0
 
 

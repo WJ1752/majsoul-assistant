@@ -55,32 +55,39 @@ def rank_baselines(episodes, n):
         score_rmse=float(np.mean((y-predicted)**2)**.5))
 
 
-def contrasts(game, players):
+def exploration_effect(row, starts, ranks, players, baseline=0.):
     """Estimate the alternate-minus-primary effect from randomized logged decisions.
 
     The placement objective uses the observed terminal rank. For the local points
-    term the referee can settle ron for both options: remove the observed payment
-    before centering, and add the known contrast back exactly once.
+    term the referee can settle ron for both options. Use this pair as a
+    control variate independent of which action was actually drawn.
     """
+    i, p = row['hand'], row['seat']
+    a, prob = row['alt'], row['propensity']
+    paid = row['payments']
+    if (not 0 <= i < len(starts)-1 or p not in range(players) or not 0 < prob < 1
+            or a not in (0,1) or len(paid) != 2 or min(paid) < 0):
+        raise ValueError('Invalid exploration decision')
+    rank = reward(ranks[p], players)-mean_reward(players)-baseline
+    scale = 10000 if players == 3 else 8000
+    gain = starts[i+1][p]-starts[i][p]
+    immediate = [math.tanh(-loss/scale) for loss in paid]
+    points = math.tanh(gain/scale)-immediate[a]
+    # Bernoulli inverse propensity, conditional on the seat's visible history.
+    effect = ((a-prob)/(prob*(1-prob))) * (RANK_SHARE*rank + .35*points)
+    effect += .35*(immediate[1]-immediate[0])
+    return effect
+
+
+def contrasts(game, players):
     starts = game['starts']+[game['scores']]
-    center = mean_reward(players)
     if len(starts) != game['hands']+1 or sorted(game['ranks']) != list(range(1,players+1)):
         raise ValueError('Incomplete exploration game')
     for row in game['records']:
-        i, p = row['hand'], row['seat']
-        a, prob = row['alt'], row['propensity']
-        paid = row['payments']
-        if (not 0 <= i < game['hands'] or p not in range(players) or not 0 < prob < 1 or a not in (0,1)
-                or len(paid) != 2 or min(paid) < 0 or len(row['delta']) != len(FEATURES)):
+        if len(row['delta']) != len(FEATURES):
             raise ValueError('Invalid exploration decision')
-        rank = reward(game['ranks'][p], players)-center
-        scale = 10000 if players == 3 else 8000
-        gain = starts[i+1][p]-starts[i][p]+paid[a]
-        points = math.tanh(gain/scale)
-        # Bernoulli inverse propensity, conditional on the seat's visible history.
-        effect = ((a-prob)/(prob*(1-prob))) * (RANK_SHARE*rank + .35*points)
-        effect += .35*(math.tanh((gain-paid[1])/scale)-math.tanh((gain-paid[0])/scale))
-        yield row['delta'], row['margin'], prob, effect, int(paid[0] != paid[1])
+        effect = exploration_effect(row, starts, game['ranks'], players)
+        yield row['delta'], row['margin'], row['propensity'], effect, int(len(set(row['payments'])) > 1)
 
 
 def training_rows(folders, n, model_hash, *, score_baseline=False):

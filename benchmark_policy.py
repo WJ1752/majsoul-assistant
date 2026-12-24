@@ -8,7 +8,7 @@ import json
 from math import log, sqrt
 from pathlib import Path
 
-from selfplay import _play, half_aggression, half_seat
+from selfplay import _play, half_seat
 from discard_policy import load_policy
 
 
@@ -22,8 +22,7 @@ def play(n, seed, seat, policy, opponent=None):
     turns = result['policy_turns'] if policy else 0
     if sorted(ranks) != list(range(1, n + 1)) or hands <= 0 or (policy and not turns):
         raise ValueError((seed, ranks, hands, turns))
-    return dict(seed=seed, seat=seat, aggression=half_aggression(n, seed, seat),
-                initial_dealer=0, scores=result['final_scores'], ranks=ranks,
+    return dict(seed=seed, seat=seat, initial_dealer=0, scores=result['final_scores'], ranks=ranks,
                 place=ranks[seat], turns=turns, hands=hands,
                 opponent_turns=result['opponent_turns'] if opponent is not None else 0,
                 wins=result['duel_wins'], dealins=result['duel_dealins'])

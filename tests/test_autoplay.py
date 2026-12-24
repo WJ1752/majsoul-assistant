@@ -381,7 +381,7 @@ class Replay(unittest.TestCase):
         with patch('adaptive.forecast', side_effect=lambda b, a, deadline: forecast(b, a, float('inf'))):
             self.tick()
             self.tick()
-            s.planner.aggression = 3
+            board.wall_remaining = 7
             self.tick()
         self.assertIsNone(s.previous_record)
         record = s.current_record
@@ -444,7 +444,7 @@ class Replay(unittest.TestCase):
         self.assertIs(s.previous_record.candidate, original.candidate)
         self.assertIsNone(s.current_record)
 
-    def test_style_recomputes_same_hand_and_is_exported(self):
+    def test_sanma_coverage_matches_exported_decision(self):
         session = self.session
         session.settings = Settings(coverage=True)
         board = make_board(SANMA_DRAW, players=3)
@@ -452,33 +452,25 @@ class Replay(unittest.TestCase):
         board.rivers[1] = '5s 5z 2z 4p 9s 7s 7z'.split()
         board.dora_indicators = ['2s']
         self.show(board)
-        results = []
-        for level in (0, -10, 10, 0):
-            session.planner.aggression = level
-            self.tick()
-            self.assertIsNotNone(session.analysis)
-            self.assertEqual(session.review.events[-1]['aggression'], level)
-            self.assertEqual(session.decision.tile, session.scores[0].code)
-            results.append(session.scores)
-        self.assertEqual(results[0], results[-1])
-        self.assertEqual([s[0].code for s in results], ['7s', '5z', '7s', '7s'])
-        self.assertNotEqual(results[0][0].score, results[2][0].score)
-        self.assertEqual(results[0][0].color, results[2][0].color)
+        self.tick()
+        self.assertIsNotNone(session.analysis)
+        event = session.review.events[-1]
+        self.assertEqual(event['input'], 'coverage')
+        self.assertEqual(event['decision']['tile'], session.scores[0].code)
+        self.assertEqual(session.decision.tile, '7s')
         self.click.assert_not_called()
 
-    def test_style_keeps_retry_and_round_guards(self):
+    def test_changed_discard_blocks_retry_until_round_reset(self):
         session = self.session
-        board = make_board(SANMA_DRAW, players=3)
-        board.riichi[1] = True
-        board.rivers[1] = '5s 5z 2z 4p 9s 7s 7z'.split()
-        board.dora_indicators = ['2s']
-        self.show(board)
+        self.show(make_board(READY))
         self.tick()
-        session.planner.aggression = -10
-        self.assertIn('请接手', self.tick(2.))
+        self.assertEqual(session.discard_attempt.action, Action('discard', '7z'))
+        with patch('autoplay_session.decide', return_value=Action('discard', '5z')):
+            self.assertIn('请接手', self.tick(2.))
         self.click.assert_called_once()
         session._reset_round()
-        self.assertEqual(session.planner.aggression, -10)
+        self.assertIsNone(session.discard_attempt)
+        self.assertIsNone(session.last_key)
 
     def test_coverage_reuses_scores_until_board_change_and_clears_on_pause(self):
         session = self.session
@@ -693,7 +685,7 @@ class Replay(unittest.TestCase):
         board.melds[3] = [['5z']*3]
         board.round_label, board.seat_wind = '东3局', '东'
         board.rounds_to_all_last, board.self_dealer = 1, True
-        self.session.planner.aggression = 10
+        self.session.settings = Settings(calls='有就吃碰')
         self.show(board)
         self.tick()
         board.rivers[3].append('7z')

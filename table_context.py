@@ -180,6 +180,8 @@ def read_context(frame, bev, seats):
     # The empty position in sanma does not rotate through the winds.
     own_wind = '东南西北'[(-seats.index(dealer)) % players]
     result = dict(self_dealer=dealer == 0, seat_wind=own_wind, rounds_to_all_last=left)
+    if sticks is not None:
+        result['riichi_sticks'] = sticks
     if wind is not None and number and number <= players:
         result['round_label'] = '东南'[wind] + str(number) + '局'
     if wall:

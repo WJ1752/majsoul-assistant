@@ -7,3 +7,4 @@ build/
 build-next/
 dist-next/
 *.spec
+majsoul-*.json

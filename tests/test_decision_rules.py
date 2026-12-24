@@ -125,10 +125,9 @@ class DecisionRules(unittest.TestCase):
         b.rivers = list(map(tiles, ['9m89p7z4z98s6m', '1m9p67z9m12s9s3z', '1m8p11z9m12s8s3z', '1m89p7z4z73s6m3z']))
         a = recommend_discards(b)
         self.assertTrue(a.can_riichi)
-        for aggression in (-10, 0):
-            Planner(aggression=aggression).apply(b, a, float('inf'))
-            self.assertEqual(decide(b, a, {'riichi', 'skip'}, Settings()), Action('skip'))
-            self.assertEqual(decide(b, a, set(), Settings()), Action('discard', '1m'))
+        Planner().apply(b, a, float('inf'))
+        self.assertEqual(decide(b, a, {'riichi', 'skip'}, Settings()), Action('skip'))
+        self.assertEqual(decide(b, a, set(), Settings()), Action('discard', '1m'))
 
     def test_no_kita_or_unnecessary_riichi_on_yakuman(self):
         b = position('19m19p129s1234567z', player_count=3)
@@ -185,10 +184,9 @@ class DecisionRules(unittest.TestCase):
         buttons = {'pon', 'kan', 'skip'}
         for wind, action in [('北', 'skip'), ('西', 'kan')]:
             b.seat_wind = wind
-            for aggression in (-10, 0, 10):
-                a = recommend_discards(b)
-                Planner(aggression=aggression).apply(b, a, -1)
-                self.assertEqual(decide(b, a, buttons, Settings(), '3z').kind, action)
+            a = recommend_discards(b)
+            Planner().apply(b, a, -1)
+            self.assertEqual(decide(b, a, buttons, Settings(), '3z').kind, action)
 
     def test_dora_only_open_hand_needs_restructuring(self):
         b = position('45789m45p2789s', '3333z', dora_indicators=['2z', '3m'], seat_wind='北',

@@ -45,7 +45,8 @@ class HandContext(unittest.TestCase):
     def test_called_red_is_safe_only_for_its_discarder_and_honba_follows_prediction(self):
         tile = engine.code_to_34('5s')
         for players, bonus in [(3, 400), (4, 600)]:
-            board = engine.BoardState(['5s'], player_count=players, honba=2, riichi_sticks=3)
+            board = engine.BoardState(['5s'], player_count=players, honba=2, riichi_sticks=3,
+                                      dora_indicators=['1p'])
             board.riichi[1] = True
             board.called_discards[players-1] = ['0s']
             board.melds[0] = [['0s', '5s', '5s']]
@@ -53,8 +54,9 @@ class HandContext(unittest.TestCase):
                 with self.subTest(players=players, predictor=predictor):
                     risks = []
                     with patch.object(risk_model, 'predict', return_value=(.1, 3900)) as predict:
-                        engine.discard_risk(tile, False, board, engine.build_visible34(board), [],
-                                            details=risks, predictor=predictor)
+                        options = {'predictor': predictor} if predictor else {}
+                        engine.discard_risk(tile, False, board, engine.build_visible34(board), [10],
+                                            details=risks, **options)
                     safe = risks[-1]
                     self.assertEqual((safe.danger, safe.ron_points, safe.loss), (0, 0, 0))
                     self.assertEqual(risks[0].ron_points, base + bonus)
@@ -63,3 +65,6 @@ class HandContext(unittest.TestCase):
                         self.assertEqual(row['rule_points'], 5200)
                         self.assertEqual((row['river_count'], row['recent'], row['last']), (0, 0, 0))
                         self.assertEqual(risks[0].loss, .1 * (base + bonus))
+                    else:
+                        predict.assert_not_called()
+                        self.assertEqual(risks[0].source, 'rule')

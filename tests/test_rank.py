@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from discard_policy import load_policy
-from selfplay import half_aggression, half_seat, start_half
+from selfplay import half_seat, start_half
 from train_rank import evaluate, generation_paths, perturb, reward
 
 
@@ -38,15 +38,14 @@ class RankTraining(unittest.TestCase):
             self.assertNotEqual(output, folder)
             self.assertEqual(first, start+64)
 
-    def test_balanced_rotation(self):
+    def test_balanced_seat_rotation(self):
         for n in (3, 4):
-            rotations = set()
-            for seed in range(4*n):
-                seat = half_seat(n, seed)
+            seats = []
+            for seed in range(2*n):
+                seats.append(half_seat(n, seed))
                 env, _ = start_half(n, seed)
                 self.assertEqual((env.oya, env.kyoku_idx), (0, 0))
-                rotations.add((seat, half_aggression(n, seed, seat)))
-            self.assertEqual(len(rotations), 4*n)
+            self.assertEqual(seats, list(range(n))*2)
 
     def test_first_place_priority_and_bounded_updates(self):
         for n in (3, 4):

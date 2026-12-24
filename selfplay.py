@@ -2,7 +2,6 @@
 import argparse
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
-from contextvars import ContextVar
 import hashlib
 import json
 from pathlib import Path
@@ -15,41 +14,29 @@ from autoplay import Settings, decide
 import mahjong_engine as eng
 import risk_model as model
 
-ROOT = Path('build-next/selfplay')
+ROOT = model.EXPERIMENT_ROOT / 'selfplay'
 CODES = [eng.idx34_to_code(t//4) if t not in (16,52,88) else '0'+'mps'[t//36] for t in range(136)]
 BUTTONS = {T.CHI:'chi', T.PON:'pon', T.RIICHI:'riichi', T.ANKAN:'kan', T.KAKAN:'kan',
            T.DAIMINKAN:'kan', T.KITA:'kita', T.PASS:'skip'}
 ACTION_NAMES = frozenset(name for name in vars(T) if name.isupper())
 # Stored after the public, per-opponent feature vector. No target is a model input.
 META = ('turn','picked','sh','uk','score','eff','danger','exposure','value','loss','label')
-_DUEL_CANDIDATE = ContextVar('duel_candidate', default=False)
-_DUEL_STATS = ContextVar('duel_stats', default=None)
-_DUEL_BASELINE_PATH = ContextVar('duel_baseline_path', default=None)
-_DUEL_CANDIDATE_PATH = ContextVar('duel_candidate_path', default=None)
-_NATIVE_LOAD = model.load
 
 
-def _duel_load(*args, **kwargs):
-    stats = _DUEL_STATS.get()
-    candidate = _DUEL_CANDIDATE.get()
-    players = kwargs.get('players', 4)
-    if not candidate:
-        path = _DUEL_BASELINE_PATH.get()
-        if path is None and players != 3:
-            if stats is not None:
-                stats['baseline_model_loads'] += 1
-            return _NATIVE_LOAD(*args, **kwargs)
-        if path is None:
-            if stats is not None:
-                stats['rule_fallbacks'] += 1
-            return None
-    else:
-        path = _DUEL_CANDIDATE_PATH.get() or (model.SANMA_PATH if players == 3 else model.MODEL_PATH)
-    result = _NATIVE_LOAD(path, players=players)
+def candidate_path(n):
+    return model.experiment_path(ROOT / f'ron{n}-selfplay-candidate.json')
+
+
+def _duel_load(job, seat, stats):
+    players, candidate = job[0], job[3] == seat
+    path = job[6] if candidate else job[5]
+    if path is None:
+        stats['rule_fallbacks'] += 1
+        return None
+    result = model.load(Path(path), players=players)
     if result is None:
         raise ValueError(f'Invalid {players}-player model at {path}')
-    if stats is not None and result is not None:
-        stats['candidate_model_loads' if candidate else 'baseline_model_loads'] += 1
+    stats['candidate_model_loads' if candidate else 'baseline_model_loads'] += 1
     return result
 
 
@@ -152,10 +139,6 @@ def half_seat(n, seed):
     return seed % n
 
 
-def half_aggression(n, seed, seat):
-    return (-6, 0, 6, 10)[(seed//n + seat - half_seat(n, seed)) % 4]
-
-
 def start_half(n, seed):
     """RiichiEnv initializes the round index from oya. Rotate agents, not oya."""
     env = RiichiEnv(game_mode=f'{n}p-red-half', seed=seed, rule=GameRule.default_mjsoul(),
@@ -184,8 +167,7 @@ def _play(job, duel_stats, *, policy=None, collect=None, opponent=None, sessions
     planners = []
     for p in range(n):
         active = policy if p == candidate_seat else opponent
-        aggression = half_aggression(n, seed, p) if policy is not None else (-6,0,6,10)[(seed//n+p)%4]
-        planners.append(Planner(aggression=aggression, policies={n:active} if active else None))
+        planners.append(Planner(policies={n:active} if active else None))
     hand_key = None
     pending = ['']*n
     previous = [None]*n
@@ -226,7 +208,8 @@ def _play(job, duel_stats, *, policy=None, collect=None, opponent=None, sessions
             b = board_view(o, list(map(len,env.kita_tiles)), max(0,len(env.wall)-14))
             if policy is not None:
                 b.rounds_to_all_last = max(0, (2-o.round_wind)*n-1-o.kyoku_index%n)
-            token = _DUEL_CANDIDATE.set(candidate_seat == p)
+            predictor = _duel_load(job, p, duel_stats) if len(job) > 6 and b.dora_indicators else None
+            token = model.offline_predictor.set(predictor)
             try:
                 planner = planners[p]
                 planner.observe(b)
@@ -241,7 +224,7 @@ def _play(job, duel_stats, *, policy=None, collect=None, opponent=None, sessions
                 offered = CODES[o.last_discard] if not legal and o.last_discard is not None else ''
                 d = decide(b,advice,prompts,Settings(),offered,previous[p],planner=planner)
             finally:
-                _DUEL_CANDIDATE.reset(token)
+                model.offline_predictor.reset(token)
             previous[p] = None
             chosen = None
             if d and d.kind not in ('discard','skip'):
@@ -275,12 +258,13 @@ def _play(job, duel_stats, *, policy=None, collect=None, opponent=None, sessions
     if not env.done():
         raise ValueError((seed,env.last_error))
     if out:
-        path = Path(out)/f'{seed}.npz'
-        with path.with_suffix('.tmp').open('wb') as stream:
+        path = model.experiment_path(Path(out)/f'{seed}.npz')
+        temp = model.experiment_path(path.with_suffix('.tmp'))
+        with temp.open('wb') as stream:
             width = len(model.SANMA_FEATURES if n == 3 else model.FEATURES) + len(META)
             data = np.asarray(rows,dtype='float32').reshape(-1, width)
             np.savez_compressed(stream,rows=data,stats=json.dumps(stats))
-        path.with_suffix('.tmp').replace(path)
+        temp.replace(path)
     stats['final_scores'] = env.scores()
     if policy is not None:
         stats['ranks'] = env.ranks()
@@ -308,36 +292,24 @@ def action_counts(stats):
 
 def play(job):
     duel_stats = Counter()
-    token = _DUEL_STATS.set(duel_stats)
-    baseline_path = job[5] if len(job) > 6 else None
-    candidate_path = job[6] if len(job) > 6 else None
-    baseline_token = _DUEL_BASELINE_PATH.set(Path(baseline_path) if baseline_path else None)
-    candidate_token = _DUEL_CANDIDATE_PATH.set(Path(candidate_path) if candidate_path else None)
-    native_load = model.load
-    model.load = _duel_load
-    try:
-        result = _play(job, duel_stats)
-        result['duel_candidate_model_loads'] = duel_stats['candidate_model_loads']
-        result['duel_baseline_model_loads'] = duel_stats['baseline_model_loads']
-        result['duel_rule_fallbacks'] = duel_stats['rule_fallbacks']
-        return result
-    finally:
-        model.load = native_load
-        _DUEL_BASELINE_PATH.reset(baseline_token)
-        _DUEL_CANDIDATE_PATH.reset(candidate_token)
-        _DUEL_STATS.reset(token)
+    result = _play(job, duel_stats)
+    result['duel_candidate_model_loads'] = duel_stats['candidate_model_loads']
+    result['duel_baseline_model_loads'] = duel_stats['baseline_model_loads']
+    result['duel_rule_fallbacks'] = duel_stats['rule_fallbacks']
+    return result
 
 
 def duel(n, start, count, workers=8, baseline_model=None, candidate_model=None, report_path=None):
     if n not in (3, 4):
         raise ValueError('self-play duel supports three or four players')
-    if n == 4 and baseline_model is None:
-        baseline_model = model.MODEL_PATH
-    candidate_model = candidate_model or (model.SANMA_PATH if n == 3 else model.MODEL_PATH)
+    candidate_model = candidate_model or candidate_path(n)
+    out = model.experiment_path(report_path or ROOT/f'duel{n}.json')
     if count < 2 or workers < 1:
         raise ValueError('a duel needs at least two seed pairs and one worker')
     for path in (baseline_model, candidate_model):
-        if path is not None and _NATIVE_LOAD(Path(path), players=n) is None:
+        if path is not None and Path(path).resolve() == out:
+            raise ValueError('Duel report must differ from the input models')
+        if path is not None and model.load(Path(path), players=n) is None:
             raise ValueError(f'Invalid {n}-player model at {path}')
     jobs = []
     for seed in range(start, start+count):
@@ -414,9 +386,8 @@ def duel(n, start, count, workers=8, baseline_model=None, candidate_model=None, 
               'trace_diverged_pairs':sum(changes > 0 for changes in trace_diffs),
               'wins':sum(x>0 for x in paired),'ties':sum(x==0 for x in paired),
               'losses':sum(x<0 for x in paired),'pair_results':pair_rows,
-              'policy':'static scoring with aggression -6, 0, 6, 10 rotated by seed and seat',
+              'policy':'static scoring',
               'interpretation':'paired single-hand simulator outcomes; normal-approximation CI over seed pairs; trace changes after first divergence are trajectory-level'}
-    out = Path(report_path) if report_path else ROOT/f'duel{n}.json'
     out.parent.mkdir(parents=True,exist_ok=True)
     out.write_text(json.dumps(report,indent=2),encoding='utf8')
     print(json.dumps({k:v for k,v in report.items() if k!='pair_results'}),flush=True)
@@ -424,7 +395,7 @@ def duel(n, start, count, workers=8, baseline_model=None, candidate_model=None, 
 
 
 def generate(n, start, count, workers, name):
-    folder = ROOT/name
+    folder = model.experiment_path(ROOT/name)
     folder.mkdir(parents=True,exist_ok=True)
     jobs = [(n,i,folder) for i in range(start,start+count) if not (folder/f'{i}.npz').exists()]
     action_totals = Counter()
@@ -447,7 +418,7 @@ def generate(n, start, count, workers, name):
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--duel',action='store_true')
-    parser.add_argument('--baseline-model',type=Path,help='model used for baseline seats')
+    parser.add_argument('--baseline-model',type=Path,help='optional baseline model, defaults to rule estimates')
     parser.add_argument('--candidate-model',type=Path,help='model used only for the candidate seat')
     parser.add_argument('--report',type=Path,help='write duel report to this path')
     parser.add_argument('players',type=int,choices=(3,4))
