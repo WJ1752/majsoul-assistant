@@ -5,9 +5,51 @@ import numpy as np
 
 import table_context as tc
 from hand_rules import Rules
-from autoplay import counts
-from mahjong_engine import BoardState, _estimate_hand_value
+from autoplay import Action, counts
+from autoplay_session import defensive_discard
+from mahjong_engine import BoardState, _estimate_hand_value, recommend_discards
 from match_state import RoundTracker
+
+
+class DefensiveDiscardTests(unittest.TestCase):
+    def setUp(self):
+        # East 2, turn 240. The seven-pairs wait has only three live copies.
+        self.board = BoardState(
+            '9m 9m 3p 3p 8p 8p 3s 4s 7s 8s 8s 2z 2z 4s'.split(), ['1z'],
+            rivers=['1m 6z 7z 6z 1z 5z 2s 4p 1s 5s 9s'.split(),
+                    '2z 8s 2s 1s 2s 1m 6z 1s 5z 7z 1z 6s 9p'.split(),
+                    '1m 9m 5z 9p 8p 9m 9p 2p 3z 1p 4p 0p 5s'.split(), []],
+            melds=[[], [['3z'] * 3], [], []], riichi=[False, False, True, False],
+            player_count=3, kita=[0, 1, 2, 0], rounds_to_all_last=1,
+            round_label='东2局', seat_wind='西', wall_remaining=14, riichi_sticks=1)
+        self.advice = recommend_discards(self.board)
+        self.push = next(c for c in self.advice.candidates if c.code == '3s')
+        self.safe = Action('discard', '9m')
+        self.choices = [(Action('discard', '3s'), .99), (self.safe, .01)]
+
+    def test_break_narrow_wait_only_for_legal_safe_tile(self):
+        self.assertEqual(defensive_discard(self.board, self.advice, self.choices), self.safe)
+        self.assertIsNone(defensive_discard(self.board, self.advice, self.choices[:1]))
+        self.choices[0] = (Action('riichi', '3s'), .99)
+        self.assertEqual(defensive_discard(self.board, self.advice, self.choices), self.safe)
+        self.board.riichi[0] = True
+        self.assertIsNone(defensive_discard(self.board, self.advice, self.choices))
+
+    def test_preserve_strong_wait_and_last_place_chase(self):
+        self.push.ukeire, self.push.dama_points = 6, 8000
+        self.assertIsNone(defensive_discard(self.board, self.advice, self.choices))
+        self.push.ukeire = 3
+        self.board.rounds_to_all_last = 0
+        self.board.scores = [22300, 43000, 38700]
+        self.assertIsNone(defensive_discard(self.board, self.advice, self.choices))
+
+    def test_require_both_high_exposure_and_cost_against_same_riichi(self):
+        other, threat = self.push.opponent_risks
+        other.ron_points = 12000
+        threat.ron_points = 5200
+        self.assertIsNone(defensive_discard(self.board, self.advice, self.choices))
+        threat.ron_points, threat.exposure = 12000, .01
+        self.assertIsNone(defensive_discard(self.board, self.advice, self.choices))
 
 
 class TableContextTests(unittest.TestCase):

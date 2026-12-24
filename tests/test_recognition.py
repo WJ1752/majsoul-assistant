@@ -311,6 +311,26 @@ class SyntheticScreens(unittest.TestCase):
                         self.assertIsNone(session.last_key)
                     click.assert_not_called()
 
+    def test_highlighted_kan_beside_skip(self):
+        # Without the central glyph pass only Skip survives this highlight.
+        for variant in (0, 1):
+            frame = frame_with_buttons(['kan', 'skip'], 720, variant)
+            frame[518:576, 1086:1109] = 230
+            hits = self.detector.buttons(frame)
+            self.assertEqual(set(hits), {'kan', 'skip'})
+            self.assertTrue(hits['kan'].partial)
+            self.assertFalse(hits['skip'].partial)
+            x, y = hits['kan'].point
+            self.assertAlmostEqual(x, 1050, delta=3)
+            self.assertAlmostEqual(y, 547, delta=3)
+            frame[:, 970:] = np.roll(frame[:, 970:], -50, axis=0)
+            self.assertEqual(set(self.detector.buttons(frame)), {'skip'})
+
+        for name in ('pon', 'tsumo', 'ron', 'kita', 'chi', 'abort', 'riichi'):
+            frame = frame_with_buttons([name, 'skip'], 720)
+            frame[518:576, 1086:1109] = 230
+            self.assertNotIn('kan', self.detector.buttons(frame), name)
+
     def test_weak_ron_needs_a_matching_action_row(self):
         frame = frame_with_buttons(['ron', 'skip'], 1080)
         frame[:, 1450:] = cv2.GaussianBlur(frame[:, 1450:], (0, 0), 20)

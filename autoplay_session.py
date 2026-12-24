@@ -12,7 +12,8 @@ from match_state import RoundTracker
 from table_context import ScoreTracker
 
 from action_recognizer import ActionRecognizer, center, discard_box, picker_point
-from autoplay import Action, Settings, _wait_for_win, compatible_buttons, decide, offered_tile, valid_hand
+from autoplay import (Action, Settings, _replacements, _wait_for_win, compatible_buttons,
+                      decide, offered_tile, valid_hand)
 from board_recognizer import BoardRecognizer, RecognitionResult
 from mahjong_engine import CandidateEval, build_visible34, code_to_34, recommend_discards
 from review_export import ReviewExport
@@ -64,6 +65,40 @@ class ButtonAttempt:
     point: tuple
     board_key: tuple
     retried: bool
+
+
+def defensive_discard(board, advice, choices) -> Action | None:
+    """Prefer a legal safe discard over a costly push into riichi, before declaring."""
+    if board.riichi[0] or not choices or choices[0][0].kind not in ('discard', 'riichi'):
+        return None
+    move = choices[0][0]
+    candidates = {c.code: c for c in advice.candidates}
+    push = candidates.get(move.tile)
+    if not push:
+        return None
+    # Exposure is per opponent. Never combine one player's likelihood with
+    # another's hand value, or interpret the UI's danger score as a probability.
+    cost = max((r.ron_points for r in push.opponent_risks
+                if board.riichi[r.seat] and r.exposure >= .09), default=0)
+    if cost < 7700:
+        return None
+    if push.shanten == 0 and push.ukeire and not push.furiten:
+        points = push.riichi_points if move.kind == 'riichi' else push.dama_points
+        if push.ukeire >= 6 and points >= cost:
+            return None
+        if (board.rounds_to_all_last == 0 and len(board.scores) == board.player_count
+                and board.scores[0] < min(board.scores[1:])):
+            return None
+    # The actor already filtered for legality (including kuikae and red fives).
+    # Preserve model preference among discards safe against every opponent.
+    for action, _ in choices:
+        if action.kind != 'discard' or action.tile == move.tile:
+            continue
+        candidate = candidates.get(action.tile)
+        if (candidate and len(candidate.opponent_risks) == board.player_count - 1
+                and all(r.danger == 0 for r in candidate.opponent_risks)):
+            return action
+    return None
 
 
 def table_key(board):
@@ -172,6 +207,7 @@ class AutoplaySession:
         self.replacement_hand = None
         self.planner = planner or Planner()
         self.actor = actor
+        self.skipped_draw = None
         # Keep a structured event stream for external AI analysis.  The UI does
         # not show a replay editor, but callers can still save this data or use
         # the automatic stop export performed by the dashboard.
@@ -199,6 +235,7 @@ class AutoplaySession:
         self.lone_skip = None
 
     def _reset_round(self):
+        self.skipped_draw = None
         self.lone_skip = None
         self.meld_history = self.invalid_since = None
         self.current_record = self.previous_record = None
@@ -230,6 +267,32 @@ class AutoplaySession:
         if delta <= min(1, left) and int(label[1]) + delta <= players:
             self.planner.match = replace(self.planner.match, remaining=left-delta)
             self.planner.round_label = f'{label[0]}{int(label[1])+delta}局'
+
+    def _model_action(self, board, buttons, previous, advice, confirmed_draw):
+        # Dismissing a prompt does not create a second draw. A score becoming
+        # readable must not make the projector replay the same turn from scratch.
+        model_board = board
+        key = (tuple(board.hand), table_key(replace(board, scores=[])), board.honba)
+        if self.skipped_draw is not None:
+            old_key, scores = self.skipped_draw
+            if key == old_key:
+                model_board = replace(board, scores=scores)
+            else:
+                self.skipped_draw = None
+        action = self.actor.decide(model_board, buttons, previous, advice, confirmed_draw=confirmed_draw)
+        if (not action or action.kind not in ('discard', 'riichi', 'skip')
+                or len(board.hand) % 3 != 2 or board.riichi[0]):
+            return action
+
+        choices = self.actor.current.choices
+        safe = defensive_discard(board, advice, choices)
+        if safe and (action.kind != 'riichi' or 'skip' in buttons):
+            advice.plan = f'防守 · {safe.label}（模型建议{choices[0][0].label}）'
+            advice.adaptive_best = next(c for c in advice.candidates if c.code == safe.tile)
+            action = Action('skip') if 'skip' in buttons else safe
+        if action.kind == 'skip':
+            self.skipped_draw = (key, model_board.scores)
+        return action
 
     def _finish_decision(self, confirmed=False):
         record = self.current_record
@@ -277,6 +340,7 @@ class AutoplaySession:
         return message, True
 
     def _waiting_for_draw(self, boxes, theme, grab):
+        self.skipped_draw = None
         attempt = self.discard_attempt
         if attempt:
             # Missing a tile for a single frame must not reset the retry limit.
@@ -466,7 +530,7 @@ class AutoplaySession:
             return self._settle(page, frame, grab, click)
         hits = self.detector.buttons(frame)
         buttons = set(hits)
-        if buttons != {'skip'}:
+        if 'skip' not in buttons:
             self.lone_skip = None
         self.prompts = tuple(sorted(buttons))
         if self.selection and 'back' in buttons:
@@ -586,6 +650,14 @@ class AutoplaySession:
         self.result_pages.clear()
         buttons = compatible_buttons(board, buttons)
         drawing = len(hand) % 3 == 2
+        if 'kan' in buttons and hits['kan'].partial:
+            # A partial glyph may only recover an added kan on our own draw.
+            if not drawing or not any(len(move.consume) == 1 for move, _ in
+                                      _replacements(board, '', True, {'kan'}, self.settings)):
+                buttons.discard('kan')
+                self.prompts = tuple(sorted(buttons))
+        if buttons != {'skip'}:
+            self.lone_skip = None
         if call:
             # Do not mistake one missed face for a manual or timed discard.
             before = call.rec.board
@@ -712,7 +784,7 @@ class AutoplaySession:
                     and board.dora_indicators and effective.seat_wind and board.wall_remaining is not None
                     and self.rest_key == (Counter(hand[:-1]), board.melds[0], board.player_count)
                     and Counter(self.waiting_hand) == Counter(hand[:-1]))
-                action = self.actor.decide(effective, buttons, previous, advice, confirmed_draw=confirmed_draw)
+                action = self._model_action(effective, buttons, previous, advice, confirmed_draw)
             except IncompleteBoard:
                 return '牌面历史未确认，等待复核'
             self.analysis = (frames[-1], rec, advice, (monotonic()-start)*1000)

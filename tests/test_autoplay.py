@@ -933,8 +933,16 @@ class Replay(unittest.TestCase):
         self.assertIn('请接手', self.tick(1.6))
         self.click.assert_not_called()
         self.show(board, 'kan', 'skip')
+        self.session.detector.buttons.return_value['kan'] = Hit((660, 400), .94, partial=True)
         self.tick()
         self.click.assert_called_once()
+
+    def test_partial_kan_without_a_pon_stays_unconfirmed(self):
+        self.show(make_board(READY), 'kan', 'skip')
+        self.session.detector.buttons.return_value['kan'] = Hit((660, 400), .94, partial=True)
+        self.tick()
+        self.assertEqual(self.session.prompts, ('skip',))
+        self.click.assert_not_called()
 
     def test_deal_and_result_fragments_do_not_request_takeover(self):
         self.show(make_board('1z'))

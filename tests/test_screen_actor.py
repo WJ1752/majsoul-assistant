@@ -9,8 +9,9 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from autoplay import Action
-from mahjong_engine import BoardState
+from autoplay import Action, Settings
+from autoplay_session import AutoplaySession
+from mahjong_engine import BoardState, recommend_discards
 from screen_actor import DesktopActors, ScreenActor, action_for, verified_path
 from screen_events import Claim, IncompleteBoard, check_board, interval, turns
 from screen_opponent import ReplayObservation, discard
@@ -68,6 +69,16 @@ class ScreenPolicy(unittest.TestCase):
             self.assertEqual(desktop.decide(b, set(), None, None), Action('discard', '7z'))
             self.assertEqual(infer.call_count, 1)
             self.assertEqual(actor.choices, [(Action('discard','7z'),1.)])
+            session = AutoplaySession(None, Settings(), actor=desktop)
+            advice = recommend_discards(b)
+            self.assertEqual(session._model_action(b, {'skip','riichi'}, None, advice, False), Action('skip'))
+            b.scores = [26000, 24000, 25000, 25000]
+            self.assertEqual(session._model_action(b, set(), None, advice, False), Action('discard', '7z'))
+            self.assertEqual(infer.call_count, 1)
+            b.rivers[0].append('7z')
+            session._model_action(b, set(), None, advice, False)
+            self.assertEqual(infer.call_count, 2)
+            self.assertIsNone(session.skipped_draw)
             desktop.reset()
             self.assertIsNone(desktop.decide(b, {'skip'}, None, None))
             self.assertIsNone(actor.ranking)

@@ -16,6 +16,7 @@ from mahjong_engine import code_to_34
 class Hit:
     point: tuple[int, int]
     score: float
+    partial: bool = False
 
 
 def center(box: DetectedBox) -> tuple[int, int]:
@@ -76,6 +77,8 @@ class ActionRecognizer:
             th, tw = template.shape
             point = (left + round((xoff + x + tw / 2) / ratio), top + round((y + th / 2) / ratio))
             hits[name] = Hit(point, score)
+            if name == 'skip':
+                skip_width = tw
         # Suppress weak secondary matches at the same physical location.
         result = {}
         for name, hit in sorted(hits.items(), key=lambda item: -item[1].score):
@@ -92,6 +95,25 @@ class ActionRecognizer:
                 name in {'skip', 'pon', 'chi', 'kan'} and abs(hit.point[1] - ron.point[1]) < 0.045 * unit
                 for name, hit in result.items()):
             del result['ron']
+        if set(result) == {'skip'} and result['skip'].score >= .78:
+            # A highlight at either edge of the button can wash out the full
+            # template. Require a stronger central 杠 glyph match on the same
+            # row and scale as Skip, never a guessed neighbouring position.
+            sx, sy = result['skip'].point
+            for name, template in self.templates:
+                th, tw = template.shape
+                if name != 'kan' or abs(tw - skip_width) > .15 * skip_width:
+                    continue
+                inset = round(.23 * tw)
+                glyph = template[:, inset:-inset]
+                response = cv2.matchTemplate(gray, glyph, cv2.TM_CCOEFF_NORMED)
+                _, score, _, (x, y) = cv2.minMaxLoc(response)
+                if score < .82 or ('kan' in result and score <= result['kan'].score):
+                    continue
+                x = left + round((x + glyph.shape[1] / 2) / ratio)
+                y = top + round((y + th / 2) / ratio)
+                if abs(y - sy) < .03 * unit and 1.1 * tw < abs(x - sx) * ratio < 3 * tw:
+                    result['kan'] = Hit((x, y), score, partial=True)
         return result
 
 
