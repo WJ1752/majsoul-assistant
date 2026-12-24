@@ -6,8 +6,10 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
 
-from autoplay import LABELS, counts
-from mahjong_engine import TILE_CN, format_shanten, winning_tiles
+from autoplay import LABELS
+from candidate_view import candidate_rows, hand_details
+from table_view import table_details
+from mahjong_engine import format_shanten
 
 BG, PANEL, TEXT, MUTED = '#111720', '#1E2836', '#EDF4FC', '#A4B5C9'
 GREEN, BLUE, GOLD, RED = '#51E2BE', '#66C8FF', '#FFC875', '#FF7894'
@@ -44,18 +46,6 @@ def route_text(c, *, past=False):
     return f'{format_shanten(c.shanten)}  ·  {title} {c.ukeire} 枚'
 
 
-def wait_detail(board, advice):
-    """Include exhausted shape waits without presenting no-yaku tiles as live."""
-    if advice.current_shanten != 0 or advice.route_shanten != 0:
-        return '—'
-    waits = winning_tiles(counts(board.hand), len(board.melds[0]), board.player_count, board.fixed_counts())
-    unseen = [(i, 4 - advice.visible34[i]) for i in sorted(waits)]
-    if not unseen or sum(n for _, n in unseen) != advice.current_ukeire:
-        return '仅统计有役的有效进张'
-    tiles = '   '.join(f'{TILE_CN[i]}×{n}' for i, n in unseen)
-    return f'听牌未见张数  ·  {tiles}'
-
-
 def previous_decision(record):
     if not record:
         return '本局暂无上一手'
@@ -83,7 +73,7 @@ class Dashboard:
         self.metrics = ['未启动', '—', '—', '0 / 0', '—']
         self.hint = '推荐看面板，覆盖看牌面，托管会点击游戏。按 F8 随时停止。'
         self.live = '尚无操作'
-        self.public = '等待牌桌数据'
+        self.clear_details()
         self.context = '庄家未识别 · 点数未识别 · 距 All Last 未知'
         self.trace = logging.getLogger('majsoul.activity')
         self.trace.setLevel(logging.INFO)
@@ -97,6 +87,12 @@ class Dashboard:
                 self.trace.addHandler(handler)
             except OSError:
                 self.trace.addHandler(logging.NullHandler())
+
+    def clear_details(self):
+        self.public = '等待牌桌数据'
+        self.options = []
+        self.draws = self.value = self.ready = '—'
+        self.dora = self.gaps = '—'
 
     def event(self, message):
         if self.last_event != message:
@@ -133,9 +129,10 @@ class Dashboard:
             self.review = session.review
             self.round_number = session.round.number
             self.metrics[2] = self.metrics[4] = '—'
-            self.public = self.plan = '等待牌局数据'
+            self.clear_details()
+            self.plan = '等待牌局数据'
             self.context = '庄家未识别 · 点数未识别 · 距 All Last 未知'
-            self.hint = ('选择概率仅反映模型偏好 · ' + (
+            self.hint = ('模型偏好不代表胜率 · 进张为未见张数 · ' + (
                 '绿 安全 / 黄 不确定 / 红 危险 · F8 停止' if session.settings.coverage
                 else '按 F8 停止并自动保存本次分析数据。'))
             self.hand = ()
@@ -158,27 +155,30 @@ class Dashboard:
             elif advice.candidates:
                 self.metrics[4] = (f'{advice.forecast_depth} 巡 / {advice.forecast_samples:,} 组'
                                    if advice.forecast_samples else '静态评分')
-            names = ('自家', '下家', '上家') if b.player_count == 3 else ('自家', '下家', '对家', '上家')
             match = session.planner.match
-            scores = match.scores if len(match.scores) == b.player_count else ()
-            rows = []
-            for i, name in enumerate(names):
-                if i and b.player_count == 3 and len(rec.seat_positions) == 3:
-                    name += f'（{"下右上左"[rec.seat_positions[i]]}）'
-                points = f' {scores[i]:,}' if scores else ''
-                rows.append(f'{name}{points}   {len(b.rivers[i])}弃 {len(b.melds[i])}副露' +
-                            (f' 拔北{b.kita[i]}' if b.kita[i] else '') + (' 立直' if b.riichi[i] else ''))
-            self.public = '      '.join(rows)
             self.hand = tuple(b.hand)
             self.plan = f'{format_shanten(advice.current_shanten)}  ·  对手威胁 {session.planner.threat:.0%}'
             record = session.current_record
             if record and (session.decision != record.action or session.input_status == 'cancelled'):
                 record = None
-            best = record.candidate if record else None
+            best = record.candidate if record and record.action.kind in ('discard', 'riichi') else None
+            self.options = candidate_rows(advice, record)
+            self.draws, self.value, self.ready = hand_details(b, advice, record)
+            seats, self.dora, self.gaps = table_details(b, match, best)
+            rows = []
+            for i, (name, points, state, safety) in enumerate(seats):
+                if i and b.player_count == 3 and len(rec.seat_positions) == 3:
+                    name += f'（{"下右上左"[rec.seat_positions[i]]}）'
+                rows.append(f'{name} {points}   {state}')
+                if i and safety and safety != '—':
+                    rows.append(f'    {safety}')
+            self.public = '\n'.join(rows)
             self.action = record.action.label if record else '观察中'
             self.projection = expectation(record)
             if best:
-                self.plan += f'  ·  切后 {route_text(best)}  ·  估点 {best.est_points:,}  ·  放铳风险折合 {best.deal_in_points:,} 点'
+                self.plan += f'  ·  预计放铳损失 {best.deal_in_points:,} 点'
+                if best.danger_tags:
+                    self.plan += '  ·  ' + ' / '.join(best.danger_tags)
             elif len(b.hand) + 3 * len(b.melds[0]) == 13:
                 if advice.route_shanten >= 99:
                     self.plan += '  ·  未找到有役路线'
@@ -187,19 +187,20 @@ class Dashboard:
                 else:
                     self.plan += f'  ·  当前进张 {advice.current_ukeire} 枚'
                 if not record:
-                    self.projection = wait_detail(b, advice)
+                    self.projection = self.draws
             info = ['三麻' if b.player_count == 3 else '四麻', b.round_label]
             if b.seat_wind:
                 info.append(f'自风{b.seat_wind}')
             if b.wall_remaining is not None:
                 info.append(f'余 {b.wall_remaining} 张')
             info.append(match.pressure(b.player_count)[1])
-            if scores and not b.scores:
+            if len(match.scores) == b.player_count and not b.scores:
                 info.append('沿用本局点数')
             self.context = ' · '.join(filter(None, info))
             if self.window:
                 self.render_hand()
         elif finished and self.previous:
+            self.clear_details()
             self.hand = session.waiting_hand
             self.action = '切牌已确认' if self.previous.status == '已确认' else '等待摸牌'
             self.plan = '等待摸牌或操作提示'
@@ -212,14 +213,31 @@ class Dashboard:
     def refresh(self):
         if not self.window:
             return
-        for metric, text in zip(self.cards, self.metrics):
-            metric.configure(text=text)
+        phase, prompts, latency, clicks, strategy = self.metrics
+        self.runtime.configure(text=f'{strategy}    分析 {latency}    点击 / 重试 {clicks}')
+        self.phase.configure(text=f'{phase}    操作提示  {prompts}')
+        for widget, text in ((self.draw_label, self.draws), (self.value_label, self.value),
+                             (self.ready_label, self.ready), (self.dora_label, self.dora),
+                             (self.gap_label, self.gaps)):
+            widget.configure(text=text)
+        for i, cells in enumerate(self.option_cells):
+            values = self.options[i] if i < len(self.options) else ('—',) * len(cells)
+            for cell, value in zip(cells, values):
+                cell.configure(text=value)
         self.status.configure(text=self.live, fg=GOLD if ('接手' in self.live or '暂停' in self.live) else GREEN)
         self.target.configure(text=self.app.status_var.get())
         self.table.configure(text=self.public)
         self.context_label.configure(text=self.context)
         self.note.configure(text=self.hint)
         self.current_expectation.configure(text=self.projection)
+        if self.options and not self.option_grid.winfo_manager():
+            self.option_grid.pack(fill='x', pady=(2, 6), before=self.current_expectation)
+        elif not self.options:
+            self.option_grid.pack_forget()
+        if self.projection == self.draws:
+            self.draw_label.pack_forget()
+        elif not self.draw_label.winfo_manager():
+            self.draw_label.pack(fill='x', pady=1, before=self.value_label)
         self.previous_label.configure(text=previous_decision(self.previous))
         self.previous_expectation.configure(text=expectation(self.previous, past=True))
         active = self.app._autoplay
@@ -251,7 +269,7 @@ class Dashboard:
         w = self.window = tk.Toplevel(self.app.root, bg=BG)
         w.title('雀魂麻将助手 · 智能推演')
         sw, sh = w.winfo_screenwidth(), w.winfo_screenheight()
-        w.geometry(f'{min(1120, max(860, sw - 80))}x{min(600, max(520, sh - 120))}')
+        w.geometry(f'{min(1180, max(820, sw - 80))}x{min(730, max(520, sh - 100))}')
         w.minsize(820, 520)
 
         def close():
@@ -262,56 +280,97 @@ class Dashboard:
                 w.destroy()
         w.protocol('WM_DELETE_WINDOW', close)
 
-        def row(bg=PANEL, pad=5):
-            r = tk.Frame(w, bg=bg, padx=8, pady=pad)
-            r.pack(fill='x', padx=14, pady=2)
-            return r
+        def strip(side='top'):
+            frame = tk.Frame(w, bg=BG)
+            frame.pack(side=side, fill='x', padx=12, pady=4)
+            return frame
 
-        top = row(BG, 8)
-        label(top, '智能推演', TEXT, 16, True)
+        def line(parent, text='', color=TEXT, size=10, bold=False):
+            item = tk.Label(parent, text=text, fg=color, bg=parent['bg'], anchor='w',
+                            justify='left', font=('Microsoft YaHei UI', size, 'bold' if bold else 'normal'))
+            item.pack(fill='x', pady=1)
+            item.bind('<Configure>', lambda e: item.configure(wraplength=max(80, e.width - 8)))
+            return item
+
+        top = strip()
+        label(top, '智能推演', TEXT, 15, True)
         self.target = label(top, '', MUTED, 9)
-        self.run = self.app._btn(top, '开启托管', self.app._toggle_autoplay, bg='#087C70', bold=True)
+        self.run = self.app._btn(top, '开启托管', self.app._toggle_autoplay, bg=RED, bold=True)
         self.run.pack(side='right')
         self.mode_var = tk.StringVar(value='托管')
         mode_box = ttk.Combobox(top, textvariable=self.mode_var, values=('托管', '推荐', '覆盖'), state='readonly', width=8)
         mode_box.pack(side='right', padx=8)
         mode_box.bind('<<ComboboxSelected>>', self._mode_changed)
-        self.status = label(row(BG, 0), '', GREEN, 10, True)
 
-        band = row(BG, 0)
-        self.cards = []
-        titles = ('牌局状态', '操作提示', '最近分析', '点击 / 重试', '当前策略')
-        colors = (GREEN, BLUE, TEXT, GOLD, '#C9A7FF')
-        for i, (title, color) in enumerate(zip(titles, colors)):
-            band.columnconfigure(i, weight=1, uniform='cards')
-            card = tk.Frame(band, bg=PANEL, pady=6)
-            card.grid(row=0, column=i, sticky='ew', padx=3)
-            label(card, title, MUTED, 9, side='top')
-            self.cards.append(label(card, '', color, 11, True, 'top'))
+        footer = strip('bottom')
+        self.note = line(footer, color=MUTED, size=9)
+        self.runtime = label(footer, '', MUTED, 9, side='right')
+        self.phase = label(footer, '', BLUE, 9)
+        self.status = line(strip(), color=GREEN, bold=True)
 
-        self.context_label = label(row(BG, 1), '', GOLD, 10, True, justify='left')
-        self.context_label.master.bind('<Configure>', lambda e: self.context_label.configure(wraplength=max(100, e.width-36)))
-        self.table = label(row(), '', MUTED, justify='left')
-        self.table.master.bind('<Configure>', lambda e: self.table.configure(wraplength=max(100, e.width-36)))
+        # Keep controls visible when long waits or high DPI need more vertical space.
+        viewport = tk.Canvas(w, bg=BG, highlightthickness=0)
+        scroll = ttk.Scrollbar(w, command=viewport.yview)
+        scroll.pack(side='right', fill='y')
+        viewport.configure(yscrollcommand=scroll.set)
+        viewport.pack(fill='both', expand=True, padx=(12, 0))
+        body = tk.Frame(viewport, bg=BG)
+        panel = viewport.create_window(0, 0, window=body, anchor='nw')
+        viewport.bind('<Configure>', lambda e: viewport.itemconfigure(panel, width=e.width))
+        body.bind('<Configure>', lambda e: viewport.configure(scrollregion=viewport.bbox('all')))
 
-        current = row(BG, 4)
-        label(current, '当前决策', TEXT, 11, True)
-        self.detail = label(current, '', MUTED, 9)
-        hand = row()
+        def wheel(event):
+            if body.winfo_height() > viewport.winfo_height():
+                viewport.yview_scroll(-1 if event.delta > 0 else 1, 'units')
+        w.bind('<MouseWheel>', wheel)
+
+        self.context_label = line(body, color=GOLD, bold=True)
+        current = tk.Frame(body, bg=PANEL, padx=10, pady=5)
+        current.pack(fill='x', pady=4)
+        hand = tk.Frame(current, bg=PANEL)
+        hand.pack(fill='x')
+        self.best = label(hand, '', GREEN, 13, True, 'right')
         self.tiles = tk.Frame(hand, bg=PANEL, height=45)
         self.tiles.pack(side='left')
-        self.best = label(hand, '', GREEN, 12, True, 'right')
+        self.detail = line(current, color=TEXT)
 
-        def result_row(title, color, bg=PANEL):
-            line = row(bg, 2)
-            line.pack_configure(expand=True, fill='both')
-            label(line, title, color, 10, True, width=10)
-            return label(line, '', TEXT, 10)
+        columns = tk.Frame(body, bg=BG)
+        columns.pack(fill='x')
+        columns.columnconfigure(0, weight=56, uniform='analysis')
+        columns.columnconfigure(1, weight=44, uniform='analysis')
 
-        self.current_expectation = result_row('当前分析', GREEN)
-        self.previous_label = result_row('上一手决策', BLUE, BG)
-        self.previous_expectation = result_row('上一手分析', BLUE)
-        self.note = label(row(BG, 1), '', MUTED, 9)
+        def column(index, title):
+            frame = tk.Frame(columns, bg=PANEL, padx=10, pady=6)
+            frame.grid(row=0, column=index, sticky='nsew', padx=(0, 4) if not index else (4, 0))
+            line(frame, title, BLUE, 11, True)
+            return frame
+
+        left = column(0, '候选切牌与有效进张')
+        grid = self.option_grid = tk.Frame(left, bg=PANEL)
+        self.option_cells = []
+        for i, title in enumerate(('切牌', '模型偏好', '向听', '进张', '估点', '预计铳损')):
+            grid.columnconfigure(i, weight=1)
+            tk.Label(grid, text=title, fg=MUTED, bg=PANEL, font=('Microsoft YaHei UI', 9)).grid(row=0, column=i)
+        for r in range(3):
+            cells = []
+            for i in range(6):
+                cell = tk.Label(grid, text='—', bg='#183B40' if not r else PANEL,
+                                fg=GREEN if not r else TEXT, font=('Microsoft YaHei UI', 10))
+                cell.grid(row=r+1, column=i, sticky='ew', ipady=2)
+                cells.append(cell)
+            self.option_cells.append(cells)
+        self.current_expectation = line(left, color=MUTED, size=9)
+        self.draw_label = line(left)
+        self.value_label = line(left, color=MUTED)
+        self.ready_label = line(left, color=GOLD, bold=True)
+
+        right = column(1, '牌桌与防守  ·  推荐牌危险度')
+        self.table = line(right)
+        self.dora_label = line(right, color=GOLD)
+        self.gap_label = line(right, color=BLUE, bold=True)
+
+        line(body, '上一手决策', BLUE, 10, True)
+        self.previous_label = line(body, size=9)
+        self.previous_expectation = line(body, color=MUTED, size=9)
         self.render_hand()
         self.refresh()
-

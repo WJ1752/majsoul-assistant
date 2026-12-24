@@ -173,6 +173,10 @@ class Controls(unittest.TestCase):
         page.update(s, '预演', (None, RecognitionResult(b, 'default'), advice, 100))
         text = page.current_expectation['text']
         self.assertIn('模型选择概率', text)
+        self.assertTrue(page.options)
+        self.assertEqual(page.option_cells[0][0]['text'], page.options[0][0])
+        self.assertIn('切后', page.draw_label['text'])
+        self.assertIn('估计危险度', page.table['text'])
         self.assertIn('四麻模型', page.metrics[4])
         self.assertIn('进张', text)
         self.assertIn('暂无', page.previous_label['text'])
@@ -181,6 +185,8 @@ class Controls(unittest.TestCase):
         s.decision = None
         page.update(s, '等待摸牌', None)
         self.assertEqual(page.current_expectation['text'], '—')
+        self.assertFalse(page.options)
+        self.assertNotIn('估计危险度', page.table['text'])
         self.assertEqual(page.previous_expectation['text'], text.replace('进张', '当时进张'))
         self.assertIn(label, page.previous_label['text'])
         self.assertIn('建议', page.previous_label['text'])
