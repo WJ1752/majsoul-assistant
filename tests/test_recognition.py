@@ -331,6 +331,25 @@ class SyntheticScreens(unittest.TestCase):
             frame[518:576, 1086:1109] = 230
             self.assertNotIn('kan', self.detector.buttons(frame), name)
 
+    def test_highlighted_skip_beside_pon(self):
+        for variant in (0, 1):
+            frame = frame_with_buttons(['pon', 'skip'], 720, variant)
+            frame[515:580, 798:825] = 230
+            frame[515:580, 890:917] = 230
+            hits = self.detector.buttons(frame)
+            self.assertEqual(set(hits), {'pon', 'skip'})
+            self.assertTrue(hits['skip'].partial)
+            self.assertFalse(hits['pon'].partial)
+            x, y = hits['skip'].point
+            self.assertAlmostEqual(x, 858, delta=3)
+            self.assertAlmostEqual(y, 547, delta=3)
+            frame[:, :970] = np.roll(frame[:, :970], -50, axis=0)
+            self.assertEqual(set(self.detector.buttons(frame)), {'pon'})
+
+        for name in ('pon', 'ron', 'kan', 'chi'):
+            frame = frame_with_buttons([name], 720)
+            self.assertNotIn('skip', self.detector.buttons(frame))
+
     def test_weak_ron_needs_a_matching_action_row(self):
         frame = frame_with_buttons(['ron', 'skip'], 1080)
         frame[:, 1450:] = cv2.GaussianBlur(frame[:, 1450:], (0, 0), 20)

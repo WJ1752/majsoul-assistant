@@ -66,7 +66,7 @@ class ActionRecognizer:
         gray = cv2.cvtColor(strip, cv2.COLOR_RGB2GRAY)
         if gray.max() < 135:
             return {}
-        hits = {}
+        hits, widths = {}, {}
         for name, template in self.templates:
             # The return arrow belongs only to the multi-choice dialog.
             xoff = gray.shape[1] // 2 if name == 'back' else 0
@@ -77,8 +77,7 @@ class ActionRecognizer:
             th, tw = template.shape
             point = (left + round((xoff + x + tw / 2) / ratio), top + round((y + th / 2) / ratio))
             hits[name] = Hit(point, score)
-            if name == 'skip':
-                skip_width = tw
+            widths[name] = tw
         # Suppress weak secondary matches at the same physical location.
         result = {}
         for name, hit in sorted(hits.items(), key=lambda item: -item[1].score):
@@ -95,25 +94,31 @@ class ActionRecognizer:
                 name in {'skip', 'pon', 'chi', 'kan'} and abs(hit.point[1] - ron.point[1]) < 0.045 * unit
                 for name, hit in result.items()):
             del result['ron']
-        if set(result) == {'skip'} and result['skip'].score >= .78:
+        if len(result) == 1 and result.keys() & {'skip', 'pon'}:
+            anchor, = result
+            if anchor == 'skip' and result[anchor].score < .78:
+                return result
             # A highlight at either edge of the button can wash out the full
-            # template. Require a stronger central 杠 glyph match on the same
-            # row and scale as Skip, never a guessed neighbouring position.
-            sx, sy = result['skip'].point
+            # template. Require a stronger central glyph match on the same
+            # row and scale as the full button, never a guessed position.
+            target = 'kan' if anchor == 'skip' else 'skip'
+            minimum = .82 if target == 'kan' else .75
+            sx, sy = result[anchor].point
+            width = widths[anchor]
             for name, template in self.templates:
                 th, tw = template.shape
-                if name != 'kan' or abs(tw - skip_width) > .15 * skip_width:
+                if name != target or abs(tw - width) > .15 * width:
                     continue
                 inset = round(.23 * tw)
                 glyph = template[:, inset:-inset]
                 response = cv2.matchTemplate(gray, glyph, cv2.TM_CCOEFF_NORMED)
                 _, score, _, (x, y) = cv2.minMaxLoc(response)
-                if score < .82 or ('kan' in result and score <= result['kan'].score):
+                if score < minimum or (name in result and score <= result[name].score):
                     continue
                 x = left + round((x + glyph.shape[1] / 2) / ratio)
                 y = top + round((y + th / 2) / ratio)
                 if abs(y - sy) < .03 * unit and 1.1 * tw < abs(x - sx) * ratio < 3 * tw:
-                    result['kan'] = Hit((x, y), score, partial=True)
+                    result[name] = Hit((x, y), score, partial=True)
         return result
 
 

@@ -12,7 +12,7 @@ from match_state import RoundTracker
 from table_context import ScoreTracker
 
 from action_recognizer import ActionRecognizer, center, discard_box, picker_point
-from autoplay import (Action, Settings, _replacements, _wait_for_win, compatible_buttons,
+from autoplay import (Action, Settings, _can_ron, _replacements, _wait_for_win, compatible_buttons,
                       decide, offered_tile, valid_hand)
 from board_recognizer import BoardRecognizer, RecognitionResult
 from mahjong_engine import CandidateEval, build_visible34, code_to_34, recommend_discards
@@ -109,6 +109,16 @@ def table_key(board):
             getattr(board, 'self_dealer', None),
             getattr(board, 'rounds_to_all_last', None), board.round_label, board.wall_remaining,
             board.seat_wind, tuple(board.concealed_kans))
+
+
+def _checked_buttons(board, hits):
+    buttons = compatible_buttons(board, set(hits))
+    # A cropped Skip glyph is only evidence alongside a legal Pon. A hidden
+    # Ron could otherwise be lost by either passing or calling.
+    if 'skip' in buttons and hits['skip'].partial and 'ron' not in buttons:
+        if buttons != {'pon', 'skip'} or not offered_tile(board, buttons) or _can_ron(board, ''):
+            return None
+    return buttons
 
 
 def _same_hand(boxes, other):
@@ -648,7 +658,9 @@ class AutoplaySession:
             self._reset_round()
             call = None
         self.result_pages.clear()
-        buttons = compatible_buttons(board, buttons)
+        buttons = _checked_buttons(board, hits)
+        if buttons is None:
+            return '操作提示未确认，正在复核'
         drawing = len(hand) % 3 == 2
         if 'kan' in buttons and hits['kan'].partial:
             # A partial glyph may only recover an added kan on our own draw.
@@ -823,7 +835,7 @@ class AutoplaySession:
             self.pending = None
             return '分析已过期，正在复核'
         current = self.detector.buttons(fresh)
-        if compatible_buttons(board, set(current)) != buttons:
+        if _checked_buttons(board, current) != buttons:
             return '操作提示有变化，正在复核'
         _, checked = self.recognizer.recognize_hand_quick(fresh, rec.detected_theme)
         if not _same_hand(rec.hand_boxes, checked):
@@ -839,7 +851,7 @@ class AutoplaySession:
                 return '画面已变化，已取消重试'
             current = self.detector.buttons(fresh)
             _, checked = self.recognizer.recognize_hand_quick(fresh, rec.detected_theme)
-            if compatible_buttons(board, set(current)) != buttons or not _same_hand(rec.hand_boxes, checked):
+            if _checked_buttons(board, current) != buttons or not _same_hand(rec.hand_boxes, checked):
                 return '手牌或提示变化，已取消重试'
         if action.kind == 'discard':
             tile = discard_box(checked, action.tile)

@@ -625,6 +625,23 @@ class Replay(unittest.TestCase):
         self.assertTrue(planner.policy_applied)
         self.assertEqual(self.session.decision, Action('discard', '8m'))
 
+    def test_partial_skip_requires_legal_pon_and_no_possible_ron(self):
+        self.session.settings = Settings(calls='不吃碰')
+        for hand, offered in [('1m 2m 3m 2p 3p 4p 4s 5s 6s 2s 2s 5z 5z', '5z'), (PON, '1z')]:
+            self.show(make_board(hand, offered=offered), 'pon', 'skip')
+            self.session.detector.buttons.return_value['skip'] = Hit((760, 400), .8, partial=True)
+            self.assertIn('操作提示未确认', self.tick())
+        self.click.assert_not_called()
+        self.show(make_board(PON, offered='5z'), 'pon', 'skip')
+        hits = self.session.detector.buttons.return_value
+        hits['skip'] = Hit((760, 400), .8, partial=True)
+        self.session.detector.buttons.side_effect = [hits, {'pon': hits['pon']}]
+        self.assertIn('操作提示有变化', self.tick())
+        self.click.assert_not_called()
+        self.session.detector.buttons.side_effect = None
+        self.assertIn('已点击 · 跳过', self.tick())
+        self.click.assert_called_once()
+
     def test_pon_and_unconfirmed_meld(self):
         self.show(make_board(PON, offered='5z'), 'pon', 'skip')
         self.tick()
@@ -1037,6 +1054,23 @@ class Replay(unittest.TestCase):
         self.assertIn('接手', self.tick(6))
         self.assertIsNone(self.session.confirmed)
         self.assertTrue(self.session.round.active)
+        self.click.assert_called_once()
+
+    def test_false_white_dragon_tail_does_not_block_next_draw(self):
+        board = make_board('4p 4p 5p 5p 3s 3s 3s 7s 8s 9s 3z 3z 6z', players=3)
+        board.rivers[0] = '2z 1p 1m 1z 2s'.split()
+        board.rivers[1] = '9m 9p 9s 6z 1z 1s 7p'.split()
+        board.rivers[2] = '1m 9m 1p 8s 5z 5z'.split()
+        board.melds[1] = [['7z'] * 3]
+        self.show(board)
+        self.tick()
+        board.rivers[2].extend(['1m', '5z', '5z', '5z'])
+        self.assertIn('遮挡', self.tick(2.1))
+        self.assertEqual(self.session.round.rivers[2], 6)
+        del board.rivers[2][-3:]
+        board.hand.append('7p')
+        self.show(board)
+        self.assertIn('已点击 · 切', self.tick())
         self.click.assert_called_once()
 
     def test_riichi_animation_does_not_publish_truncated_river(self):

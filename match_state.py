@@ -1,4 +1,7 @@
 """Round boundaries inferred from sustained absence or a reset of the public table."""
+from itertools import chain
+
+from autoplay import counts
 from mahjong_engine import build_visible34
 
 
@@ -17,7 +20,12 @@ class RoundTracker:
     def obscured(self, board):
         # Bright cut-ins can fill whole rivers with white dragons while the
         # hand still matches. Allow a single duplicated tile during a call.
-        if max(build_visible34(board, clamp=False)) > 5:
+        peak = max(build_visible34(board, clamp=False))
+        if peak > 5:
+            return True
+        # A call can overlap a river and a meld, but never put five copies
+        # in the rivers. Don't let a spurious tail block the next clean draw.
+        if peak == 5 and max(counts(chain.from_iterable(board.rivers))) > 4:
             return True
         # During a riichi animation a whole section of one river can vanish
         # while our new draw and its prompts are already visible.
