@@ -1,0 +1,7 @@
+# CPython 3.12, Windows x64. Install a matching CPU or CUDA PyTorch wheel separately.
+numpy==2.4.6
+mahjong==2.3.0
+riichienv==0.4.12
+zstandard==0.26.0
+safetensors==0.8.0
+greenlet==3.5.6

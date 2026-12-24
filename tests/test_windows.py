@@ -150,12 +150,98 @@ class Controls(unittest.TestCase):
         mode_box, = (w for w in controls if isinstance(w, app.ttk.Combobox))
         self.assertEqual(mode_box.get(), '托管')
         self.assertEqual(page.run['text'], '开启托管')
-        for widget in (mode_box, page.run, page.folder_button, page.review_button, page.rematch_button,
+        for widget in (mode_box, page.run, page.folder_button, page.review_button, page.rematch_button, page.learning_button,
                        page.best, page.current_expectation,
                        page.previous_label, page.previous_expectation, page.note):
             self.assertTrue(widget.winfo_ismapped())
         self.assertFalse(hasattr(page, 'log'))
         self.target.click.assert_not_called()
+
+    def test_training_controls_without_game_and_session_pause(self):
+        page, coach = self.ui.dashboard, self.ui.coach
+        snapshot = coach.snapshot()
+        self.assertEqual(snapshot['status'], 'stopped')
+        self.enterContext(patch.object(coach, 'snapshot', return_value=snapshot))
+        start = self.enterContext(patch.object(coach, 'start'))
+        with patch.object(app, 'list_candidate_windows', return_value=[]):
+            self.ui._find_target()
+            self.assertIsNone(self.ui.target)
+            page.learning_button.invoke()
+        window = page.learning_window
+        window.geometry('760x480+-28000+-28000')
+        page.learning_button.invoke()
+        self.assertIs(window, page.learning_window)
+        self.ui.root.update()
+        for widget in (window.toggle, window.stop, window.fields['stage'], window.fields['players']):
+            self.assertTrue(widget.winfo_ismapped())
+            self.assertGreater(widget.winfo_width(), 60)
+        window.fields['stage'].current(2)
+        window.fields['players'].current(2)
+        window.fields['device'].current(1)
+        window.fields['threads'].delete(0, 'end')
+        window.toggle.invoke()
+        start.assert_not_called()
+        self.assertIn('CPU', window.notice['text'])
+        window.fields['threads'].insert(0, '4')
+        window.toggle.invoke()
+        start.assert_called_once_with(snapshot['settings'] | dict(stage=3, players=[4], device='cpu', threads=4))
+        self.assertEqual(window.rules.get(), '四麻')
+        snapshot.update(status='running', players=4, phase='自对抗', done=3, total=16)
+        page.refresh_coach()
+        self.assertEqual(window.fields['threads']['state'], 'disabled')
+        self.assertIn('3 / 16', window.progress_label['text'])
+        for state, action in [('running', 'pause'), ('paused', 'resume'), ('waiting', 'stop')]:
+            snapshot.update(status=state)
+            page.refresh_coach()
+            with patch.object(coach, action) as method:
+                (window.stop if action == 'stop' else window.toggle).invoke()
+                method.assert_called_once_with()
+        window.destroy()
+        with patch.object(coach, 'set_playing') as playing:
+            with patch.object(app, 'session_actors', side_effect=ValueError('模型无效')):
+                page.run.invoke()
+            self.assertIsNone(self.ui._autoplay)
+            page.run.invoke()
+            page.run.invoke()
+            self.assertEqual(playing.call_args_list, [call(True), call(False)] * 2)
+        self.target.click.assert_not_called()
+
+    def test_training_history_candidate_export_and_rollback(self):
+        page, coach = self.ui.dashboard, self.ui.coach
+        snapshot = coach.snapshot()
+        model = snapshot['models']['3']
+        model['active'] = 'v000001'
+        model['versions'].extend([
+            dict(version='v000001', stage=1, games=16, rank=1.8, baseline=2., promoted=True, available=True),
+            dict(version='v000002', stage=2, games=32, rank=2.1, baseline=2., promoted=False, available=True)])
+        self.enterContext(patch.object(coach, 'snapshot', return_value=snapshot))
+        page.learning_button.invoke()
+        window = page.learning_window
+        window.geometry('760x480+-28000+-28000')
+        tabs, = (w for w in window.winfo_children() if isinstance(w, app.ttk.Notebook))
+        tabs.select(1)
+        self.ui.root.update()
+        self.assertIn('仅供送评', window.detail['text'])
+        self.assertEqual(window.restore['state'], 'disabled')
+        self.assertEqual(len([i for i in window.chart.find_all() if window.chart.type(i) == 'oval']), 2)
+        for widget in (window.export_button, window.restore, window.selector):
+            self.assertTrue(widget.winfo_ismapped())
+            self.assertGreater(widget.winfo_width(), 60)
+        with patch('learning_view.filedialog.askdirectory', return_value=str(self.home)), \
+             patch.object(coach, 'export', return_value=self.home/'model.zip') as export:
+            window.export_button.invoke()
+            if window.export_task:
+                window.export_task.result(timeout=2)
+                page.refresh_coach()
+            export.assert_called_once_with(3, self.home, version='v000002')
+            self.assertIn('model.zip', window.notice['text'])
+        window.selector.current(2)
+        window.selector.event_generate('<<ComboboxSelected>>')
+        self.assertEqual(window.export_button['state'], 'disabled')
+        with patch.object(coach, 'rollback') as rollback:
+            window.restore.invoke()
+            rollback.assert_called_once_with(3, 'official')
+        self.capture.assert_not_called()
 
     def test_rematch_is_opt_in_for_one_autoplay_session(self):
         page = self.ui.dashboard

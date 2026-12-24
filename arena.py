@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import time
 
+from atomic_json import write_json
 from benchmark_policy import summarize
 from discard_policy import load_policy
 from event_policy import EventPolicy, FEATURES, read_weights
@@ -88,16 +89,24 @@ def new_session(spec, n, seat, explore_seed=None, provider=opponent):
     return session
 
 
-def run_game(job, provider=opponent):
+def game_lineup(n, seat, candidate, rivals):
+    return [candidate if p == seat else rivals[(p-seat-1)%n % len(rivals)] for p in range(n)]
+
+
+def run_game(job, provider=opponent, *, seat=None, actor_session=None, check=None):
     n, seed, candidate, rivals, explore, *options = job
     frozen = options and options[0]
-    seat = half_seat(n, seed)
-    lineup = [candidate if p == seat else rivals[(p-seat-1)%n % len(rivals)] for p in range(n)]
+    seat = half_seat(n, seed) if seat is None else seat
+    if seat not in range(n):
+        raise ValueError('Invalid target seat')
+    lineup = game_lineup(n, seat, candidate, rivals)
     sessions = {}
     policy, records = [], []
 
     def label(env, p, session):
-        if getattr(session, 'sample', None) is not None:
+        if check:
+            check()
+        if explore and getattr(session, 'sample', None) is not None:
             actions, row = session.sample
             row['payments'] = [sum(consequences(env, p, action, n)) for action in actions]
             records.append(row)
@@ -110,11 +119,13 @@ def run_game(job, provider=opponent):
                     raise ValueError('The desktop policy must be the evaluation target')
                 if path:
                     policy = load_policy(path, n)
+            elif kind == 'actor' and actor_session is not None and not explore:
+                sessions[p] = actor_session(path, n, p)
             else:
                 sampling = explore and (p == seat or not frozen)
                 sessions[p] = new_session(spec, n, p, seed*n+p if sampling else None, provider)
         result = _play((n, seed, None, seat), Counter(), policy=policy, sessions=sessions,
-                       training_hook=label if explore else None)
+                       training_hook=label if explore or check else None)
         hands, ranks = result['hands'], result['ranks']
         stats = []
         for p in range(n):
@@ -212,9 +223,9 @@ def resume(folder, description):
         if json.loads(path.read_bytes()) != description:
             raise ValueError('Schedule or model changed. Use a new folder.')
     else:
-        if any(folder.iterdir()):
+        if any(p != path.with_suffix('.tmp') for p in folder.iterdir()):
             raise ValueError('Need a new folder or a valid schedule')
-        path.write_text(json.dumps(description, indent=2), encoding='utf8')
+        write_json(path, description)
     start = description['start']
     results = {}
     for p in folder.glob('game-*.json'):
@@ -240,20 +251,6 @@ def report(games):
                     stats.update(row)
         result[label] = stats
     return result
-
-
-def write_json(path, value):
-    tmp = path.with_suffix('.tmp')
-    tmp.write_text(json.dumps(value, separators=(',', ':')), encoding='utf8')
-    # A Windows indexer can briefly hold the checkpoint open after close().
-    for i in range(6):
-        try:
-            tmp.replace(path)
-            return
-        except PermissionError:
-            if i == 5:
-                raise
-            time.sleep(.1 * (2**i))
 
 
 def simulate(args, jobs):

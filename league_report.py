@@ -5,11 +5,10 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
-from arena import actor_files, digest, model_path, parse, report, write_json
+from arena import actor_files, digest, game_lineup, model_path, parse, report, write_json
 from benchmark_policy import paired_summary
 from event_policy import read_weights
 from selfplay import half_seat
-from throne_replay import METRICS, sample_games
 
 
 TARGETS = {3: .30, 4: .25}
@@ -25,6 +24,28 @@ def rate_verdict(result, players):
     return dict(target_rate=target, point_estimate_pass=result['first_rate'] >= target,
                 lower_bound_pass=result['first_rate_ci95'][0] >= target,
                 equal_seat_share=1/players)
+
+
+def audit_game(g, n, seed, seat, lineup):
+    """Validate the referee and every session for a scheduled half-game."""
+    if (g['seed'] != seed or g['seat'] != seat or g['initial_dealer'] != 0
+            or g['lineup'] != lineup or g['place'] != g['ranks'][seat]
+            or sorted(g['ranks']) != list(range(1,n+1)) or len(g['scores']) != n
+            or sum(g['scores']) != (100000 if n == 4 else 105000)
+            or sorted(range(n), key=lambda p:g['ranks'][p])
+            != sorted(range(n), key=lambda p:-g['scores'][p])
+            or g['hands'] <= 0 or g['turns'] <= 0 or not 0 <= g['wins'] <= g['hands']
+            or not 0 <= g['dealins'] <= g['hands'] or len(g['stats']) != n
+            or g['points'] < 0 or bool(g['points']) != bool(g['dealins'])):
+        raise ValueError(f'Invalid game {seed}')
+    for p, stats in enumerate(g['stats']):
+        kind = parse(lineup[p])[0]
+        if (kind != 'desktop' and (not stats.get('observations') or not stats.get('events'))
+                or kind in ('mortal', 's42', 'hakugin', 'actor') and not stats.get('inferences')
+                or kind == 'actor' and (stats['observations'] != stats['inferences']
+                    or stats.get('ranked_fallbacks') or stats.get('riichi', 0) != stats.get('reach_echoes', 0))
+                or any(stats.get(k) for k in ('errors', 'event_errors', 'no_overlap'))):
+            raise ValueError(f'Invalid session {seed} seat {p}')
 
 
 def audit(folder):
@@ -48,27 +69,8 @@ def audit(folder):
         stream.update(sha256(raw).digest())
         g = rows[seed] = json.loads(raw)
         seat = half_seat(n, seed)
-        rivals = schedule['rivals']
-        lineup = [schedule['candidate'] if p == seat else rivals[(p-seat-1)%n % len(rivals)]
-                  for p in range(n)]
-        if (g['seed'] != seed or g['seat'] != seat or g['initial_dealer'] != 0
-                or g['lineup'] != lineup or g['place'] != g['ranks'][seat]
-                or sorted(g['ranks']) != list(range(1,n+1)) or len(g['scores']) != n
-                or sum(g['scores']) != (100000 if n == 4 else 105000)
-                or sorted(range(n), key=lambda p:g['ranks'][p])
-                != sorted(range(n), key=lambda p:-g['scores'][p])
-                or g['hands'] <= 0 or g['turns'] <= 0 or not 0 <= g['wins'] <= g['hands']
-                or not 0 <= g['dealins'] <= g['hands'] or len(g['stats']) != n
-                or g['points'] < 0 or bool(g['points']) != bool(g['dealins'])):
-            raise ValueError(f'Invalid game {seed}')
-        for p, stats in enumerate(g['stats']):
-            kind = parse(lineup[p])[0]
-            if (kind != 'desktop' and (not stats.get('observations') or not stats.get('events'))
-                    or kind in ('mortal', 's42', 'hakugin', 'actor') and not stats.get('inferences')
-                    or kind == 'actor' and (stats['observations'] != stats['inferences']
-                        or stats.get('ranked_fallbacks') or stats.get('riichi', 0) != stats.get('reach_echoes', 0))
-                    or any(stats.get(k) for k in ('errors', 'event_errors', 'no_overlap'))):
-                raise ValueError(f'Invalid session {seed} seat {p}')
+        lineup = game_lineup(n, seat, schedule['candidate'], schedule['rivals'])
+        audit_game(g, n, seed, seat, lineup)
     summary = report(list(rows.values()))
     summary.update(schedule=schedule, games_sha256=stream.hexdigest(),
                    placements=Counter(g['place'] for g in rows.values()))
@@ -164,6 +166,7 @@ def grade(folder, replay=None, control=None, cross=None, native_replay=None):
 
 
 def replay_result(replay, count, n, kind, bot, policy_sha256, *, actor_path=None):
+    from throne_replay import sample_games
     record = json.loads(replay.read_bytes())
     hashes = [item['sha256'] for item in record['audit']['files'].values()]
     if kind == 'actor' and (not actor_path or record.get('inference') != 'native-visible'
@@ -193,6 +196,7 @@ def replay_result(replay, count, n, kind, bot, policy_sha256, *, actor_path=None
 
 def verify_replay(record):
     """Recompute aggregate counts from distinct whole games, keeping failed games visible."""
+    from throne_replay import METRICS
     games = record['games']
     valid = [g for g in games if 'error' not in g]
     if (set(record['metrics']) != set(METRICS) or not record['ron']

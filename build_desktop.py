@@ -5,6 +5,7 @@ import subprocess
 import sys
 
 from certify_actors import verify_actors
+from local_coach import WORKER_FILES
 from screen_actor import ACTORS
 
 
@@ -17,6 +18,13 @@ DATA = (
                                   'mahjong-LICENSE.txt')),
     (ACTORS, 'models/actors', ('actor3.safetensors', 'actor4.safetensors',
                                'manifest.json', 'MODEL-LICENSE.txt', 'NOTICE.txt')),
+    # External Python runs these as source, with its own torch/riichienv wheels.
+    (ROOT, 'coach_src', WORKER_FILES),
+    (ACTORS, 'coach_src/build-next/external/mikiri', ('MODEL-LICENSE.txt',)),
+    (MIKIRI/'bindings/python/mikiri', 'coach_src/build-next/external/mikiri/bindings/python/mikiri',
+     ('__init__.py', 'runtime.py')),
+    (NATIVE, 'coach_src/build-next/external/mikiri/native/Mikiri-2612-win-x64',
+     ('libmikiri_c.dll', 'mikiri.json', 'LICENSE')),
 )
 
 

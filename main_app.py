@@ -18,7 +18,7 @@ import win32gui
 from overlay import ScoreOverlay
 from autoplay import Settings
 from autoplay_session import AutoplaySession
-from screen_actor import DesktopActors
+from local_coach import Coach, session_actors
 from dashboard import Dashboard, PANEL, TEXT
 from board_recognizer import BoardRecognizer
 from screen_capture import GameTarget, StopHotkey, capture_rect, list_candidate_windows, stop_key_down
@@ -46,6 +46,7 @@ class MajsoulAdvisorApp:
         style.map('TCombobox', fieldbackground=[('readonly', PANEL)], foreground=[('readonly', TEXT)],
                   selectbackground=[('readonly', PANEL)], selectforeground=[('readonly', TEXT)])
         self.dashboard = Dashboard(self)
+        self.coach = Coach(self.dashboard.data_dir / 'learning')
         self.dashboard.show()
         self._discover()
         self._start_monitor_thread()
@@ -67,6 +68,7 @@ class MajsoulAdvisorApp:
         if self._autoplay is None:
             self._find_target()
         self.root.after(2500, self._discover)
+        self.dashboard.refresh_coach()
 
     def _toggle_autoplay(self):
         if self._autoplay is not None:
@@ -78,13 +80,15 @@ class MajsoulAdvisorApp:
             self.dashboard.refresh()
             return
         try:
+            self.coach.set_playing(True)
             settings = Settings(preview=self.preview_var.get(), coverage=self.coverage_var.get())
             if settings.coverage and not self.overlay:
                 self.overlay = ScoreOverlay()
-            session = AutoplaySession(self.recognizer, settings, actor=DesktopActors())
+            session = AutoplaySession(self.recognizer, settings, actor=session_actors(self.coach.root))
             session.auto_rematch = self.dashboard.auto_rematch and not settings.passive
             self._stop_hotkey = StopHotkey()
         except Exception as exc:
+            self.coach.set_playing(False)
             self.dashboard.live = f'启动失败 · {exc}'
             self.dashboard.refresh()
             return
@@ -97,10 +101,14 @@ class MajsoulAdvisorApp:
             if self._autoplay is None:
                 return
             self._autoplay = None
-        if self.overlay:
-            self.overlay.hide()
-        self._stop_hotkey.close()
-        self.dashboard.stopped(message)
+        try:
+            if self.overlay:
+                self.overlay.hide()
+            self._stop_hotkey.close()
+            self.dashboard.stopped(message)
+        finally:
+            if not self.stop_event.is_set():
+                self.coach.set_playing(False)
 
     def _autoplay_setting_changed(self):
         self._stop_autoplay('已切换设置，请重新开启')
@@ -130,7 +138,8 @@ class MajsoulAdvisorApp:
 
     def _own_hwnds(self) -> set:
         hwnds = set()
-        for widget in (self.root, getattr(self.dashboard, 'window', None)):
+        for widget in (self.root, self.dashboard.window, self.dashboard.review_window,
+                       self.dashboard.learning_window):
             if widget is None:
                 continue
             try:
@@ -219,6 +228,7 @@ class MajsoulAdvisorApp:
 
     def on_close(self):
         self.stop_event.set()
+        self.coach.close()
         self._stop_autoplay()
         try:
             if self.overlay:

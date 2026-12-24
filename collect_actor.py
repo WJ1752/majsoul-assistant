@@ -52,21 +52,31 @@ def explore(env, seat, session, o, rng, screen):
     return chosen, row
 
 
-def play(seed, *, n, path, folder, model=None):
+def play(seed, *, n, path, folder, model=None, rivals=None, check=None):
+    """Only the teacher seats supply targets, even when a rival explores."""
     model = model if model is not None else native(path)
+    rivals = rivals or {}
     env, observations = start_half(n, seed)
     views = [ScreenObservation(n) for _ in range(n)]
-    sessions = [model.new_session(n, seat, bot='A') for seat in range(n)]
+    sessions = []
     streams = [Random(seed*n+p) for p in range(n)]
     rows = []
     try:
+        for seat in range(n):
+            actor = rivals[seat][0] if seat in rivals else model
+            sessions.append(actor.new_session(n, seat, bot='A'))
         for _ in range(12000):
             if env.done():
                 break
+            if check:
+                check()
             actions = {}
             for p, o in observations.items():
+                if p in rivals and not rivals[p][1]:
+                    actions[p] = sessions[p].act(o)
+                    continue
                 actions[p], row = explore(env, p, sessions[p], o, streams[p], views[p])
-                if row is not None:
+                if row is not None and p not in rivals:
                     rows.append(row)
             observations = env.step(actions)
         if not env.done() or any(s.stats['ranked_fallbacks'] for s in sessions):

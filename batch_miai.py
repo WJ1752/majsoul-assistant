@@ -17,6 +17,13 @@ import torch.nn.functional as F
 from miai_opponent import MiaiOpponent
 
 
+def residual_ffn(x, up, down, eps):
+    """Mikiri's per-key feed-forward block, also used by the trainable suffix."""
+    h = F.linear(F.rms_norm(x, (x.size(-1),), eps=eps), up)
+    # Backpropagation through ReLU needs its output before squaring.
+    return x + F.linear(h.relu_().square(), down)
+
+
 class Actor:
     def __init__(self, path, device, capacity):
         self.device = torch.device(device)
@@ -59,8 +66,7 @@ class Actor:
         return x + F.linear(y.transpose(1, 2).flatten(2), self.w[prefix+'output.weight'])
 
     def ffn(self, x, prefix):
-        h = F.linear(self.norm(x), self.w[prefix+'up.weight'])
-        return x + F.linear(h.relu_().square_(), self.w[prefix+'down.weight'])
+        return residual_ffn(x, self.w[prefix+'up.weight'], self.w[prefix+'down.weight'], self.a.rms_eps)
 
     def temporal_inputs(self, x, prefix, angles):
         a = self.a
@@ -82,7 +88,7 @@ class Actor:
         y = sims.masked_fill_(blocked, -torch.inf).softmax(dim=-1) @ values.float()
         return x + F.linear(y.flatten(2), self.w[prefix+'output.weight'])
 
-    def hidden(self, cells, slots, positions):
+    def hidden(self, cells, slots, positions, *, before_last_ffn=False):
         a = self.a
         ids = cells.view(-1, a.slots).long()+1
         emb = F.embedding_bag(ids, self.cells, mode='sum', padding_idx=0)
@@ -97,6 +103,8 @@ class Actor:
             x = self.temporal(x, prefix+'temporal.', self.ring[i], slots, ix, angles, blocked)
             x = self.ffn(x, prefix+'mid_ffn.')
             x = self.spatial(x, prefix+'post_spatial.')
+            if before_last_ffn and i == a.layers-1:
+                return x
             x = self.ffn(x, prefix+'post_ffn.')
         return self.norm(x, 'output_norm')
 
@@ -123,13 +131,14 @@ class SequenceEncoder(Actor):
         return x + F.linear(y, self.w[prefix+'output.weight'])
 
     @torch.inference_mode()
-    def encode(self, sequences):
+    def encode(self, sequences, *, before_last_ffn=False):
         batch, steps = sequences.shape[:2]
         positions = torch.arange(steps, device=self.device)
         delta = positions[:,None]-positions
         self.visible = (delta >= 0) & (delta < self.a.window)
         x = torch.as_tensor(sequences, device=self.device).flatten(0, 1)
-        return self.hidden(x, steps, positions.repeat(batch)).unflatten(0, (batch, steps))
+        hidden = self.hidden(x, steps, positions.repeat(batch), before_last_ffn=before_last_ffn)
+        return hidden.unflatten(0, (batch, steps))
 
 
 class ActorBatch:

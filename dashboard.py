@@ -20,6 +20,10 @@ from mahjong_engine import code_to_cn, format_shanten
 
 BG, PANEL, TEXT, MUTED = '#111720', '#1E2836', '#EDF4FC', '#A4B5C9'
 GREEN, BLUE, GOLD, RED = '#51E2BE', '#66C8FF', '#FFC875', '#FF7894'
+TRAINING_STATE = {
+    'stopped': ('已停止', MUTED), 'running': ('训练中', GREEN), 'waiting': ('等待中', GOLD),
+    'paused': ('已暂停', GOLD), 'stopping': ('正在停止', GOLD), 'error': ('训练异常', RED),
+}
 
 
 def label(parent, text, color=TEXT, size=10, bold=False, side='left', **kw):
@@ -27,6 +31,33 @@ def label(parent, text, color=TEXT, size=10, bold=False, side='left', **kw):
                     font=('Microsoft YaHei UI', size, 'bold' if bold else 'normal'), **kw)
     item.pack(side=side, padx=6)
     return item
+
+
+def line(parent, text='', color=TEXT, size=10, bold=False):
+    item = tk.Label(parent, text=text, fg=color, bg=parent['bg'], anchor='w',
+                    justify='left', font=('Microsoft YaHei UI', size, 'bold' if bold else 'normal'))
+    item.pack(fill='x', pady=1)
+    item.bind('<Configure>', lambda e: item.configure(wraplength=max(80, e.width - 8)))
+    return item
+
+
+def scrollable_body(parent):
+    """Keep the header controls visible on smaller or high-DPI screens."""
+    viewport = tk.Canvas(parent, bg=BG, highlightthickness=0)
+    scroll = ttk.Scrollbar(parent, command=viewport.yview)
+    scroll.pack(side='right', fill='y')
+    viewport.configure(yscrollcommand=scroll.set)
+    viewport.pack(fill='both', expand=True, padx=(12, 0))
+    body = tk.Frame(viewport, bg=BG)
+    panel = viewport.create_window(0, 0, window=body, anchor='nw')
+    viewport.bind('<Configure>', lambda e: viewport.itemconfigure(panel, width=e.width))
+    body.bind('<Configure>', lambda e: viewport.configure(scrollregion=viewport.bbox('all')))
+
+    def wheel(event):
+        if viewport.winfo_ismapped() and body.winfo_height() > viewport.winfo_height():
+            viewport.yview_scroll(-1 if event.delta > 0 else 1, 'units')
+    parent.winfo_toplevel().bind('<MouseWheel>', wheel, add='+')
+    return body
 
 
 def expectation(record, *, past=False):
@@ -70,6 +101,7 @@ class Dashboard:
         self.data_dir = Path.home() / '.majsoul-advisor'
         self.exports = self.data_dir / 'exports'
         self.review_window = None
+        self.learning_window = None
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='call-preview')
         self.pending = None
         self.round_number = 0
@@ -170,6 +202,24 @@ class Dashboard:
         self.review_window = show_review(self.window, self.exports,
                                          lambda: self.review.events.copy() if self.review else [])
 
+    def open_learning(self):
+        from learning_view import LearningWindow
+        if self.learning_window and self.learning_window.winfo_exists():
+            self.learning_window.deiconify()
+            self.learning_window.lift()
+            return
+        self.learning_window = LearningWindow(self.window, self.app)
+
+    def refresh_coach(self):
+        snapshot = self.app.coach.snapshot()
+        status, color = TRAINING_STATE[snapshot['status']]
+        if snapshot['status'] == 'stopped':
+            self.learning_button.configure(text='本地训练', fg=GREEN)
+        else:
+            self.learning_button.configure(text=f'本地训练 · {status}', fg=color)
+        if self.learning_window and self.learning_window.winfo_exists():
+            self.learning_window.refresh(snapshot)
+
     def event(self, message):
         if self.last_event != message:
             self.last_event = message
@@ -232,6 +282,9 @@ class Dashboard:
             self.metrics[2] = f'{ms:.0f} ms'
             if getattr(session, 'actor', None) is not None:
                 self.metrics[4] = '三麻模型' if b.player_count == 3 else '四麻模型'
+                version = getattr(session.actor, 'versions', {}).get(b.player_count, 'official')
+                if version != 'official':
+                    self.metrics[4] += f' · 本地 {version}'
             elif advice.candidates:
                 self.metrics[4] = (f'{advice.forecast_depth} 巡 / {advice.forecast_samples:,} 组'
                                    if advice.forecast_samples else '静态评分')
@@ -415,13 +468,6 @@ class Dashboard:
             frame.pack(side=side, fill='x', padx=12, pady=4)
             return frame
 
-        def line(parent, text='', color=TEXT, size=10, bold=False):
-            item = tk.Label(parent, text=text, fg=color, bg=parent['bg'], anchor='w',
-                            justify='left', font=('Microsoft YaHei UI', size, 'bold' if bold else 'normal'))
-            item.pack(fill='x', pady=1)
-            item.bind('<Configure>', lambda e: item.configure(wraplength=max(80, e.width - 8)))
-            return item
-
         top = strip()
         label(top, '智能推演', TEXT, 15, True)
         self.run = self.app._btn(top, '开启托管', self.app._toggle_autoplay, bg=RED, bold=True)
@@ -443,23 +489,11 @@ class Dashboard:
         status = strip()
         self.rematch_button = self.app._btn(status, '自动连战 · 关', self._toggle_rematch, bold=True)
         self.rematch_button.pack(side='right', padx=(8, 0))
+        self.learning_button = self.app._btn(status, '本地训练', self.open_learning, fg=GREEN, bold=True)
+        self.learning_button.pack(side='right', padx=(8, 0))
         self.status = line(status, color=GREEN, bold=True)
 
-        # Keep controls visible when long waits or high DPI need more vertical space.
-        viewport = tk.Canvas(w, bg=BG, highlightthickness=0)
-        scroll = ttk.Scrollbar(w, command=viewport.yview)
-        scroll.pack(side='right', fill='y')
-        viewport.configure(yscrollcommand=scroll.set)
-        viewport.pack(fill='both', expand=True, padx=(12, 0))
-        body = tk.Frame(viewport, bg=BG)
-        panel = viewport.create_window(0, 0, window=body, anchor='nw')
-        viewport.bind('<Configure>', lambda e: viewport.itemconfigure(panel, width=e.width))
-        body.bind('<Configure>', lambda e: viewport.configure(scrollregion=viewport.bbox('all')))
-
-        def wheel(event):
-            if body.winfo_height() > viewport.winfo_height():
-                viewport.yview_scroll(-1 if event.delta > 0 else 1, 'units')
-        w.bind('<MouseWheel>', wheel)
+        body = scrollable_body(w)
 
         self.context_label = line(body, color=GOLD, bold=True)
         current = tk.Frame(body, bg=PANEL, padx=10, pady=5)
