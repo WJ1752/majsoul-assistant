@@ -47,6 +47,15 @@ class TableContextTests(unittest.TestCase):
             bev[652+offset:674+offset, 625:649] = (0, 200, 240)
             self.assertEqual(tc._scoreboard(bev)[112, 120, 2], 240)
 
+    def test_enlarged_compass_restores_score_spacing(self):
+        bev = np.zeros_like(self.table())
+        bev[633:657, 614:666] = (0, 200, 240)
+        # A five-digit score spans 52px in the enlarged compass.
+        bev[703:720, 614:666] = (245, 208, 30)
+        center = tc._scoreboard(bev)
+        self.assertEqual(len(tc._score_digits(center, 0)), 5)
+        self.assertEqual(center[112, 130, 2], 240)
+
     def test_scores_checked_against_riichi_sticks(self):
         bev = self.table()
         for sticks, valid in [(None, False), (0, False), (1, True), (2, False)]:

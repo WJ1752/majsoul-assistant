@@ -16,6 +16,7 @@ from screen_actor import ACTORS, verified_path
 SELF_PLAY = {3:(3200000,510), 4:(3100000,512)}
 MATCHES = {3:(4200000,1536,'hakugin'), 4:(4100000,1536,'mortal')}
 CROSS = (4300000,256,'s42')
+VISION_FILES = ('board_recognizer.py', 'action_recognizer.py', 'table_context.py')
 
 
 def require(ok, message):
@@ -53,9 +54,9 @@ def validate_runtime(schedule, vision=None):
     if vision is not None:
         # Bind both versions explicitly. Do not let the manifest select which
         # files may differ, or change the evidence for the scheduled matches.
-        require(vision == dict(assessment_sha256=recorded['board_recognizer.py'],
-                               desktop_sha256=current.pop('board_recognizer.py')),
-                'Changed desktop vision code or assessment baseline')
+        expected = {name: dict(assessment_sha256=recorded[name], desktop_sha256=current.pop(name))
+                    for name in VISION_FILES}
+        require(vision == expected, 'Changed desktop vision code or assessment baseline')
     require(current.items() <= recorded.items(), 'Changed desktop inference code')
 
 

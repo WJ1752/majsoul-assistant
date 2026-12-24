@@ -6,7 +6,7 @@ os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 from action_recognizer import ActionRecognizer, picker_point
 from autoplay import Action, Settings, valid_hand
 from autoplay_session import AutoplaySession
-from board_recognizer import BoardRecognizer, DetectedBox, resource_path
+from board_recognizer import BoardRecognizer, DetectedBox, frame_bounds, resource_path
 from mahjong_engine import BoardState
 import cv2
 import numpy as np
@@ -109,6 +109,31 @@ class SyntheticScreens(unittest.TestCase):
                     self.assertEqual([box.label for box in boxes], hand)
                     self.assertEqual(result.board.hand, hand)
 
+    def test_window_resize_and_caption_preserve_draw_coordinates(self):
+        hand = '9m 4p 4p 5p 9p 1s 2s 7s 8s 9s 1z 5z 6z 5z'
+        source = frame_with_buttons([], 1080)
+        draw_hand(source, self.recognizer, hand)
+        for width, height in ((480, 270), (862, 484), (960, 720), (1280, 800), (2560, 1080)):
+            with self.subTest(width=width, height=height):
+                unit = min(height, round(width * 9 / 16))
+                canvas = cv2.resize(source, (round(unit * 16 / 9), unit), interpolation=cv2.INTER_AREA)
+                margin = 140 if width == 960 else 0
+                frame = np.full((31 + 2 * margin + height, width, 3), (10, 10, 22), np.uint8)
+                frame[:31] = 0
+                frame[9:20, 10:68] = 255
+                top = 31 + margin
+                frame[top:top + height] = (34, 86, 52)
+                x, y = (width - canvas.shape[1]) // 2, top + (height - unit) // 2
+                frame[y:y + unit, x:x + canvas.shape[1]] = canvas
+                self.assertEqual(frame_bounds(frame), (0, top, width, top + height))
+                _, boxes = self.recognizer.recognize_hand_quick(frame)
+                self.assertEqual([b.label for b in boxes], hand.split())
+                l, t, r, b = boxes[-1].box
+                self.assertAlmostEqual((l + r) / 2, x + 1.378 * unit, delta=.02 * unit)
+                self.assertAlmostEqual((t + b) / 2, y + .922 * unit, delta=.02 * unit)
+        result = self.recognizer.recognize_frames([source, frame])
+        self.assertEqual(result.board.hand, hand.split())
+
     def test_small_concealed_kan_requires_two_matching_backs(self):
         r = self.recognizer
         with np.load(resource_path('assets/templates.npz')) as tiles:
@@ -195,8 +220,8 @@ class SyntheticScreens(unittest.TestCase):
 
     def test_letterbox_button_coordinates(self):
         frame = frame_with_buttons(['kita', 'skip'], 720)
-        for x, y in ((0, 120), (280, 0)):
-            padded = np.pad(frame, ((y, y), (x, x), (0, 0)))
+        for x, y, right, bottom in ((0, 120, 0, 120), (280, 0, 280, 0), (75, 90, 280, 120)):
+            padded = np.pad(frame, ((y, bottom), (x, right), (0, 0)))
             hits = self.detector.buttons(padded)
             self.assertEqual(set(hits), {'kita', 'skip'})
             self.assertAlmostEqual(hits['kita'].point[0], x + .82 * 1280, delta=5)

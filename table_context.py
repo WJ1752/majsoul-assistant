@@ -83,11 +83,20 @@ def _scoreboard(bev):
     # Capturing a client area instead of a decorated window changes the
     # vertical origin of the rectified table. Anchor to the cyan round line.
     r, g, b = bev[620:688, 605:675].astype(np.int16).transpose(2, 0, 1)
-    rows = np.flatnonzero(((np.minimum(g, b) - r) > 54).sum(axis=1) >= 4)
+    cyan = np.minimum(g, b) - r > 54
+    rows = np.flatnonzero(cyan.sum(axis=1) >= 4)
     origin = 540
     for run in np.split(rows, np.flatnonzero(np.diff(rows) > 1) + 1):
-        if 18 <= len(run) <= 26:
+        if 18 <= len(run) <= 27:
             origin = 620 + int(run[0]) - 112
+            # Narrow views enlarge the compass independently of the rivers.
+            # Restore the 47px round line and the surrounding digit spacing.
+            width = _trim(cyan[run]).shape[1]
+            if len(run) >= 23 and 50 <= width <= 54:
+                scale = 47. / width
+                transform = np.float32([[scale, 0, 130 - 640 * scale],
+                                        [0, scale, 112 - (origin + 112) * scale]])
+                return cv2.warpAffine(bev, transform, (260, 260))
             break
     return bev[origin:origin+260, 510:770]
 

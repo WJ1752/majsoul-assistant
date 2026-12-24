@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 
 from autoplay import Action
-from board_recognizer import BoardRecognizer, DetectedBox, resource_path
+from board_recognizer import BoardRecognizer, DetectedBox, _effective_height, frame_bounds, resource_path
 from mahjong_engine import code_to_34
 
 
@@ -26,6 +26,11 @@ def center(box: DetectedBox) -> tuple[int, int]:
 def discard_box(boxes, code):
     # Prefer drawing and discarding the same tile when possible. Keep red fives distinct.
     return next((b for b in reversed(boxes) if b.label == code and b.score >= 0.60), None)
+
+
+def _canvas(frame):
+    left, top, right, bottom = frame_bounds(frame)
+    return (left + right) / 2, (top + bottom) / 2, _effective_height(right - left, bottom - top)
 
 
 class ActionRecognizer:
@@ -49,13 +54,12 @@ class ActionRecognizer:
                             self.templates.append((name, short))
 
     def buttons(self, frame: np.ndarray) -> dict[str, Hit]:
-        h, w = frame.shape[:2]
-        unit = min(h, w * 9 / 16)
+        cx, cy, unit = _canvas(frame)
         if unit < 240:
             return {}
-        # Relative to the center of the client, including centered black bars.
-        top, bottom = round(h / 2 + 0.055 * unit), round(h / 2 + 0.365 * unit)
-        left, right = max(0, round(w / 2 - 0.84 * unit)), min(w, round(w / 2 + 0.88 * unit))
+        # Search relative to the table, but return points in capture coordinates.
+        top, bottom = round(cy + 0.055 * unit), round(cy + 0.365 * unit)
+        left, right = round(cx - 0.84 * unit), round(cx + 0.88 * unit)
         ratio = 300 / unit
         strip = cv2.resize(frame[top:bottom, left:right], None, fx=ratio, fy=ratio, interpolation=cv2.INTER_AREA)
         gray = cv2.cvtColor(strip, cv2.COLOR_RGB2GRAY)
@@ -93,10 +97,11 @@ class ActionRecognizer:
 
 def _picker_tiles(frame: np.ndarray, recognizer: BoardRecognizer, theme: str):
     """Find upright 80x120 faces, grouping touching tiles but excluding the hand and river."""
-    h, w = frame.shape[:2]
-    unit = min(h, w * 9 / 16)
-    x0, y0 = round(w / 2 - 0.61 * unit), round(h / 2 - 0.04 * unit)
-    roi = frame[y0:round(h / 2 + 0.34 * unit), x0:round(w / 2 + 0.61 * unit)]
+    cx, cy, unit = _canvas(frame)
+    if unit < 240:
+        return []
+    x0, y0 = round(cx - 0.61 * unit), round(cy - 0.04 * unit)
+    roi = frame[y0:round(cy + 0.34 * unit), x0:round(cx + 0.61 * unit)]
     mask = cv2.inRange(roi, (158, 158, 150), (255, 255, 255))
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     rects, crops = [], []

@@ -20,6 +20,7 @@ import os
 import sys
 from typing import Dict, List, Optional, Tuple
 
+import cv2
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 from PIL import Image, ImageDraw
@@ -74,6 +75,41 @@ SANMA_EXCLUDED_TILES = {'2m', '3m', '4m', '5m', '6m', '7m', '8m', '0m'}
 def _effective_height(w: int, h: int) -> float:
     """Effective 16:9 reference height for Unity Canvas/Camera scaling at arbitrary aspect ratios."""
     return min(float(h), float(w) * (9.0 / 16.0))
+
+
+def frame_bounds(frame: np.ndarray) -> Tuple[int, int, int, int]:
+    """Locate the game viewport in either a client capture or a window screenshot."""
+    h, w = frame.shape[:2]
+    rows = frame[:, ::max(1, w // 192)]
+    black = cv2.inRange(rows, (0, 0, 0), (6, 6, 6)).mean(axis=1) / 255
+    # A black Windows caption has sparse text and controls at either end.
+    visible = np.flatnonzero(black < .98)
+    if not visible.size:
+        return 0, 0, w, h
+    top = int(visible[0])
+    bottom = int(visible[-1]) + 1
+    if top and black[top] >= .80:
+        content = np.flatnonzero(black[top:top + 96] < .80)
+        if content.size:
+            top += int(content[0])
+    cols = frame[top:bottom:max(1, (bottom - top) // 192)]
+    visible = np.flatnonzero(cv2.inRange(cols, (0, 0, 0), (6, 6, 6)).mean(axis=0) < .98 * 255)
+    if not visible.size:
+        return 0, 0, w, h
+    left, right = int(visible[0]), int(visible[-1]) + 1
+    if right - left < 320 or bottom - top < 240:
+        return 0, 0, w, h
+
+    # Tall clients show dark blue patterned margins outside a centered 4:3
+    # table. Keep the full table, including the header above the 16:9 canvas.
+    margin = (bottom - top - round((right - left) * .75)) // 2
+    if margin > 0:
+        bands = rows[[top + margin // 2, bottom - 1 - margin // 2]].astype(np.int16)
+        blue = (bands[:, :, 2] < 55) & (bands[:, :, 2] - bands[:, :, 0] > 6)
+        if np.all(blue.mean(axis=1) > .9):
+            top += margin
+            bottom -= margin
+    return left, top, right, bottom
 
 
 def _quat_to_mat(qx: float, qy: float, qz: float, qw: float) -> np.ndarray:
@@ -557,46 +593,23 @@ class BoardRecognizer:
 
     @staticmethod
     def _normalize_frames(frames: List[np.ndarray]) -> Tuple[List[np.ndarray], Tuple[int, int, float, float]]:
-        """
-        Strip pure-black letterbox/pillarbox margins and downscale >1200p captures to 1010p
-        for multi-resolution invariance and fast inference on 1440p/4K displays.
-        Returns (normalized_frames, (crop_x0, crop_y0, scale_x, scale_y)).
-        """
+        """Normalize one capture geometry and retain its inverse for annotations and input."""
         latest = frames[-1]
-        orig_h, orig_w = latest.shape[:2]
-        rs = latest[:, ::4]
-        cs = latest[::4, :]
-        row_black = ((rs[:, :, 0] <= 6) & (rs[:, :, 1] <= 6) & (rs[:, :, 2] <= 6)).mean(axis=1) >= 0.98
-        col_black = ((cs[:, :, 0] <= 6) & (cs[:, :, 1] <= 6) & (cs[:, :, 2] <= 6)).mean(axis=0) >= 0.98
-
-        cy0 = 0
-        while cy0 < orig_h and row_black[cy0]:
-            cy0 += 1
-        cy1 = orig_h
-        while cy1 > cy0 and row_black[cy1 - 1]:
-            cy1 -= 1
-        cx0 = 0
-        while cx0 < orig_w and col_black[cx0]:
-            cx0 += 1
-        cx1 = orig_w
-        while cx1 > cx0 and col_black[cx1 - 1]:
-            cx1 -= 1
-
-        if (cx1 - cx0) < 320 or (cy1 - cy0) < 240:
-            cx0, cy0, cx1, cy1 = 0, 0, orig_w, orig_h
-
-        cropped = [f[cy0:cy1, cx0:cx1] for f in frames] if (cx0 > 0 or cy0 > 0 or cx1 < orig_w or cy1 < orig_h) else list(frames)
+        cx0, cy0, cx1, cy1 = frame_bounds(latest)
+        # A burst can straddle a resize. Only combine aligned captures.
+        cropped = [f[cy0:cy1, cx0:cx1] for f in frames if f.shape == latest.shape]
         cw, ch = cx1 - cx0, cy1 - cy0
         h_eff = _effective_height(cw, ch)
 
-        if h_eff > 1200.0:
-            # Preserve the reference hand spacing for low-contrast white dragons.
-            target_scale = 1010.0 / h_eff
+        if 240 <= h_eff < 360 or h_eff > 1200:
+            # Keep small tile faces legible and bound work on 1440p/4K captures.
+            target_scale = (540.0 if h_eff < 360 else 1010.0) / h_eff
             nw = max(320, int(round(cw * target_scale)))
             nh = max(240, int(round(ch * target_scale)))
             sx = nw / float(cw)
             sy = nh / float(ch)
             norm = [
+                cv2.resize(f, (nw, nh), interpolation=cv2.INTER_CUBIC) if target_scale > 1 else
                 np.asarray(Image.fromarray(f).resize((nw, nh), Image.Resampling.BILINEAR), dtype=np.uint8)
                 for f in cropped
             ]
@@ -1967,8 +1980,10 @@ class BoardRecognizer:
         # On the normalized table the score display sits below the BEV center.
         # Isolate its yellow digits from the gray bezel and the turn indicator.
         def digit_pixels(y0, y1, x0, x1):
-            p = bev[y0:y1, x0:x1]
-            return int(np.count_nonzero((p[:, :, 0] > 200) & (p[:, :, 1] > 170)))
+            r, g, b = bev[y0:y1, x0:x1].astype(np.int16).transpose(2, 0, 1)
+            # Downsampling fades thin gold strokes into the gray bezel.
+            return int(np.count_nonzero(((r > 200) & (g > 170)) |
+                                        ((r > 155) & (g > 130) & (r - b > 55))))
 
         digits = [digit_pixels(704, 731, 600, 680), digit_pixels(625, 698, 678, 705),
                   digit_pixels(600, 625, 600, 680), digit_pixels(625, 698, 575, 602)]
